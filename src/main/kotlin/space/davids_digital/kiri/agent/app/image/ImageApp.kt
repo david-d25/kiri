@@ -22,7 +22,9 @@ class ImageApp(
     private val googleGenAiImageService: GoogleGenAiImageService,
     private val temporaryFiles: TemporaryFilesService,
 ) : AgentApp("image") {
-    @AgentToolMethod(description = "Generate or edit an image using gpt-image-2.5 model. " +
+    @AgentToolMethod(description = "Generate or edit an image using OpenAI gpt-image-2.5. " +
+            "Strongest of the image tools for complex edits combining several reference images, " +
+            "and the only one that supports transparent backgrounds. " +
             "Cannot reference images from the internet. " +
             "Generation may take several minutes.")
     suspend fun openaiGenerate(
@@ -80,13 +82,17 @@ class ImageApp(
         }
     }
 
-    @AgentToolMethod(description = "Generate an image using Gemini model. Can reference images from the internet. " +
+    @AgentToolMethod(description = "Generate or edit an image using Google Nano Banana 3 (released December 2026). " +
+            "Grounded in Google Search, so it handles real-world places, products and recent events, " +
+            "but cannot pull photos of real people from the web. " +
+            "Faster and cheaper than openaiGenerate; no background control, use openaiGenerate for transparency. " +
             "Generation may take about a minute.")
     suspend fun geminiGenerate(
         @AgentToolParameter(description = "Input prompt to feed into model, " +
                 "prefer to describe the whole scene rather than individual tags")
         prompt: String,
-        @AgentToolParameter(description = "Optional visual references")
+        @AgentToolParameter(description = "Optional visual references; up to 14 images " +
+                "(at most 10 objects and 4 characters)")
         referenceImages: List<String>
     ): List<DataFrame.ContentPart> {
         val imageContents = referenceImages.map { temporaryFiles.getContent(it) ?: error("file '$it' not found") }
