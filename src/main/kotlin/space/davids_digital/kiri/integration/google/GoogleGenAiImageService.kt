@@ -27,7 +27,7 @@ class GoogleGenAiImageService (
             .build()
 
         val response: GenerateContentResponse = client.models.generateContent(
-            "gemini-3-pro-image-preview",
+            "gemini-nano-banana-3",
             Content.fromParts(
                 *buildList {
                     add(Part.fromText(prompt))
