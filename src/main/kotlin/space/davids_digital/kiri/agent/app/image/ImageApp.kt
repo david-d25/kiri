@@ -97,18 +97,19 @@ class ImageApp(
     ): List<DataFrame.ContentPart> {
         val imageContents = referenceImages.map { temporaryFiles.getContent(it) ?: error("file '$it' not found") }
         val results = googleGenAiImageService.generate(prompt, imageContents)
-        val names = List(results.size) { index -> "img${System.currentTimeMillis()}${index}.png" }
-        val createdFiles = results.mapIndexed { index, bytes ->
-            val fileName = names[index]
+        val timestamp = System.currentTimeMillis()
+        val images = results.mapIndexed { index, bytes ->
+            val imageType = bytes.getImageType()
+            val fileName = "img$timestamp$index.${imageType?.extension ?: "png"}"
             temporaryFiles.create(fileName, bytes)
+            Triple(fileName, bytes, imageType)
         }
         return dataFrameContent {
-            line("Images saved as temporary files: ${names.joinToString(", ")}")
-            if (createdFiles.size <= 2) {
-                for (bytes in results) {
-                    val imageType = bytes.getImageType()
+            line("Images saved as temporary files: ${images.joinToString(", ") { it.first }}")
+            if (images.size <= 2) {
+                for ((fileName, bytes, imageType) in images) {
                     if (imageType == null) {
-                        line("Error: Unable to determine image type")
+                        line("Error: Unable to determine image type of $fileName")
                     } else {
                         image(bytes, imageType)
                     }
