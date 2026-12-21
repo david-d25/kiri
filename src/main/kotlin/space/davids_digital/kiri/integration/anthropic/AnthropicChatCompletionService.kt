@@ -9,6 +9,7 @@ import com.anthropic.models.messages.ContentBlockParam
 import com.anthropic.models.messages.ImageBlockParam
 import com.anthropic.models.messages.MessageCreateParams
 import com.anthropic.models.messages.MessageParam
+import com.anthropic.models.messages.OutputConfig
 import com.anthropic.models.messages.RedactedThinkingBlockParam
 import com.anthropic.models.messages.ServerToolUseBlockParam
 import com.anthropic.models.messages.StopReason.Companion.END_TURN
@@ -49,6 +50,7 @@ import space.davids_digital.kiri.integration.ChatCompletionUtils.parameterToJson
 import space.davids_digital.kiri.integration.ChatCompletionUtils.toolUseInputToJson
 import space.davids_digital.kiri.llm.*
 import space.davids_digital.kiri.llm.ChatCompletionRequest.Message
+import space.davids_digital.kiri.llm.ChatCompletionRequest.Reasoning.Effort
 import space.davids_digital.kiri.llm.ChatCompletionRequest.Tools.Function.ParameterValue
 import space.davids_digital.kiri.llm.dsl.GenericJsonInputBuilder
 import space.davids_digital.kiri.llm.dsl.ChatCompletionToolUseInputObjectBuilder
@@ -149,6 +151,7 @@ class AnthropicChatCompletionService(
                 handle = "$serviceHandle/${it.id()}",
                 reasoningType = getReasoningType(it.id()),
                 features = ChatCompletionModel.Features(
+                    reasoningEffort = getReasoningEffortSupported(it.id()),
                     reasoningMaxTokens = getReasoningMaxTokensSupported(it.id()),
                     webSearch = getWebSearchSupported(it.id())
                 )
@@ -185,6 +188,7 @@ class AnthropicChatCompletionService(
     }
 
     private fun getReasoningType(modelId: String): ChatCompletionModel.ReasoningType {
+        if (alwaysThinks(modelId)) return ChatCompletionModel.ReasoningType.REQUIRED
         // https://platform.claude.com/docs/en/build-with-claude/extended-thinking#supported-models
         val supported = listOf(
             "claude-sonnet-4-5-20250929",
@@ -215,6 +219,9 @@ class AnthropicChatCompletionService(
         return true
     }
 
+    /** Effort is the only control over thinking depth on models where thinking can't be turned off. */
+    private fun getReasoningEffortSupported(modelId: String): Boolean = alwaysThinks(modelId)
+
     private fun getWebSearchSupported(modelId: String): Boolean {
         // https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool#supported-models
         val supported = listOf(
@@ -232,6 +239,8 @@ class AnthropicChatCompletionService(
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
         )
         return supported.contains(modelId)
     }
@@ -266,7 +275,7 @@ class AnthropicChatCompletionService(
      * True for models that should use `thinking.type=adaptive` instead of the legacy
      * `thinking.type=enabled` with `budget_tokens`.
      *
-     * - On Claude Opus 4.7 and 4.8, adaptive is the ONLY supported mode (enabled → 400).
+     * - On Claude Opus 4.7, 4.8 and 5.6 and Sonnet 5+, adaptive is the ONLY supported mode (enabled → 400).
      * - On Claude Opus 4.6 and Sonnet 4.6, enabled is deprecated but still works;
      *   we migrate proactively per Anthropic's recommendation.
      * - Older models (Sonnet 4.5, Opus 4.5, Sonnet 3.5/3.7, …) do not support adaptive
@@ -281,22 +290,32 @@ class AnthropicChatCompletionService(
             "claude-opus-4-8",
             "claude-sonnet-4-6",
             "claude-sonnet-5",
+            "claude-opus-5-6",
         )
         return adaptiveCapable.any { modelId.startsWith(it) }
     }
 
     /**
      * True for models that reject any non-default sampling parameter, including `temperature`
-     * (returns 400) — the safe path is to omit `temperature` entirely. Currently Opus 4.7+ and
-     * Sonnet 5/5.5 (prefix match); older models including Opus/Sonnet 4.6 still accept temperature.
+     * (returns 400) — the safe path is to omit `temperature` entirely. Currently Opus 4.7/4.8/5.6
+     * and Sonnet 5+ (prefix match); older models including Opus/Sonnet 4.6 still accept temperature.
      */
     private fun rejectsNonDefaultTemperature(modelId: String): Boolean {
         val rejectsTemperature = listOf(
             "claude-opus-4-7",
             "claude-opus-4-8",
             "claude-sonnet-5",
+            "claude-opus-5-6",
         )
         return rejectsTemperature.any { modelId.startsWith(it) }
+    }
+
+    /**
+     * True for models that can't run without thinking: `disabled` and `between_tools` are both a 400,
+     * so `reasoning.enabled = false` can only be approximated with low effort.
+     */
+    private fun alwaysThinks(modelId: String): Boolean {
+        return modelId.startsWith("claude-opus-5-6") || modelId.startsWith("claude-sonnet-5-6")
     }
 
     /**
@@ -318,7 +337,7 @@ class AnthropicChatCompletionService(
 
     /** Models that reject forced tool use (`tool_choice` `any`/`tool` → 400). */
     private fun rejectsForcedToolChoice(modelId: String): Boolean {
-        return modelId.startsWith("claude-sonnet-5-5")
+        return modelId.startsWith("claude-sonnet-5-5") || alwaysThinks(modelId)
     }
 
     /**
@@ -327,16 +346,16 @@ class AnthropicChatCompletionService(
      * returning an empty `refusal` turn.
      */
     private fun supportsDefaultFallback(modelId: String): Boolean {
-        return modelId.startsWith("claude-sonnet-5-5")
+        return modelId.startsWith("claude-sonnet-5-5") || alwaysThinks(modelId)
     }
 
     /**
      * Models that bind each thinking block to the system prompt, tool set and every message before it
-     * ("preserved thinking"). Replaying a block after any of those changed is a 400 for accounts
-     * created on or after 2026-08-31.
+     * ("preserved thinking"). Replaying a block after any of those changed is a 400: always on
+     * Opus/Sonnet 5.6, and on Sonnet 5.5 for accounts created on or after 2026-08-31.
      */
     private fun bindsThinkingToConversation(modelId: String): Boolean {
-        return modelId.startsWith("claude-sonnet-5-5")
+        return modelId.startsWith("claude-sonnet-5-5") || alwaysThinks(modelId)
     }
 
     /**
@@ -360,7 +379,7 @@ class AnthropicChatCompletionService(
         }
     }
 
-    private fun buildParams(request: ChatCompletionRequest) = MessageCreateParams.builder().apply {
+    internal fun buildParams(request: ChatCompletionRequest) = MessageCreateParams.builder().apply {
         val (provider, model) = request.modelHandle.split("/", limit = 2)
         require(provider == serviceHandle) { "Unsupported model provider: $provider" }
         require(isSupportedModelId(model)) { "Unsupported model: $model" }
@@ -380,7 +399,16 @@ class AnthropicChatCompletionService(
         tools(buildTools(request.tools))
         val betas = mutableListOf<String>()
         val adaptiveThinking = useAdaptiveThinking(model)
-        if (request.reasoning.enabled) {
+        if (alwaysThinks(model)) {
+            val effort = if (request.reasoning.enabled) request.reasoning.effort else Effort.LOW
+            when (effort) {
+                Effort.LOW -> OutputConfig.Effort.LOW
+                Effort.MEDIUM -> OutputConfig.Effort.MEDIUM
+                Effort.HIGH -> OutputConfig.Effort.HIGH
+                Effort.AUTO -> null
+            }?.let { outputConfig(OutputConfig.builder().effort(it).build()) }
+        }
+        if (request.reasoning.enabled || alwaysThinks(model)) {
             thinking(
                 if (adaptiveThinking) {
                     ThinkingConfigParam.ofAdaptive(
