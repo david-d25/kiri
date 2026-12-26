@@ -5,7 +5,7 @@ import org.gradle.kotlin.dsl.named
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 allprojects {
-    version = "1.31.0"
+    version = "1.32.0"
 }
 
 plugins {
@@ -142,6 +142,7 @@ dependencies {
 
     // Tests
     testImplementation(kotlin("test"))
+    testImplementation("org.mockito:mockito-core")
 }
 
 repositories {
