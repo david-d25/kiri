@@ -33,6 +33,10 @@ services:
     # The 'deploy' user's own uid, so the mounted config can stay owned by it
     # with mode 600. Falls back to the image's non-root 1000.
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      # Without a limit the JVM takes up to a quarter of the server's memory for the heap alone,
+      # and the server is shared. Serial GC: less memory at the price of longer pauses.
+      JAVA_TOOL_OPTIONS: ${BACKEND_JAVA_OPTS:--Xmx512m -XX:+UseSerialGC}
     volumes:
       - ${CONFIG_PATH:-./application.yml}:/app/config/application.yml:ro
     extra_hosts:
