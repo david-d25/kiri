@@ -37,6 +37,9 @@ class MemoryService(
         /** Keeps the text within the input limit of the embedding model. */
         private const val MAX_EMBEDDED_TEXT_LENGTH = 8000
 
+        /** Candidates per term, has to be enough to notice memories that contain several terms. */
+        private const val LITERAL_SEARCH_SIZE = 200
+
         /** For memories created in the admin UI without any keys. */
         private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight!!
     }
@@ -53,24 +56,39 @@ class MemoryService(
         return openAiEmbeddingService.createEmbeddings(EMBEDDING_MODEL, texts, EMBEDDING_DIMENSIONS)
     }
 
-    @Transactional
+    /**
+     * Returns keys to link a memory to. If the embedding service is unavailable, they are still created and
+     * get their embeddings later from [MemoryEmbeddingBackfill].
+     */
     suspend fun getOrCreateKeys(texts: List<String>): List<MemoryKey> {
-        if (texts.isEmpty()) {
-            return emptyList()
+        return try {
+            getOrCreateEmbeddedKeys(texts)
+        } catch (e: Exception) {
+            log.warn("Failed to embed memory keys, storing them without embeddings", e)
+            texts.distinct().map { orm.saveMemoryKey(it, embedding = null, embeddingModelId = null) }
         }
+    }
+
+    /**
+     * Query terms are stored as keys too, without links, to not compute the embedding of the same term again.
+     */
+    private suspend fun getOrCreateEmbeddedKeys(texts: List<String>): List<MemoryKey> {
+        val existing = texts.distinct().associateWith { orm.getMemoryKeyByText(it) }
+        val embedded = embedKeyTexts(existing.filterValues { it?.embedding == null }.keys.toList())
+        return existing.map { (text, key) -> embedded[text] ?: key!! }
+    }
+
+    private suspend fun embedKeyTexts(texts: List<String>): Map<String, MemoryKey> {
+        if (texts.isEmpty()) return emptyMap()
+        val embeddings = createEmbeddings(texts)
         val model = getEmbeddingModel()
-        val existingKeys = texts.associateWith { orm.getMemoryKeyByText(it) }.toMutableMap()
-        val missingTexts = texts.filter { existingKeys[it] == null }
-        val newKeys = createEmbeddings(missingTexts)
-        missingTexts.forEachIndexed { index, memoryKey ->
-            val embedding = newKeys[index]
-            val key = orm.getOrCreateMemoryKey(memoryKey, embedding, model.id)
-            existingKeys[memoryKey] = key
+        return texts.zip(embeddings).associate { (text, embedding) ->
+            text to orm.saveMemoryKey(text, embedding, model.id)
         }
-        if (existingKeys.values.any { it == null }) {
-            error("Couldn't create some of the memory keys")
-        }
-        return texts.map { existingKeys[it]!! }
+    }
+
+    suspend fun embedKeys(keys: List<MemoryKey>) {
+        embedKeyTexts(keys.map { it.keyText })
     }
 
     suspend fun getOrCreatePoint(text: String): MemoryPoint {
@@ -78,7 +96,7 @@ class MemoryService(
         try {
             embedPoints(listOf(point))
         } catch (e: Exception) {
-            // The memory is still found by its keys, and the text is picked up later by MemoryEmbeddingBackfill
+            // Picked up later by MemoryEmbeddingBackfill
             log.warn("Failed to embed the text of memory {}", point.id, e)
         }
         return point
@@ -113,9 +131,33 @@ class MemoryService(
         }
     }
 
-    @Transactional(readOnly = true)
-    fun retrieve(keys: List<MemoryKey>, limit: Int): List<ScoredMemoryPoint> {
-        return retrieveByEmbeddings(keys.distinctBy { it.id }.map { it.embedding }, limit)
+    /**
+     * @property literal true if the embedding service was unavailable and memories were matched literally
+     */
+    data class SearchResult(val memories: List<ScoredMemoryPoint>, val literal: Boolean)
+
+    suspend fun search(terms: List<String>, limit: Int): SearchResult {
+        val keys = try {
+            getOrCreateEmbeddedKeys(terms)
+        } catch (e: Exception) {
+            log.warn("Failed to embed the query, falling back to literal search", e)
+            return SearchResult(searchLiterally(terms, limit), literal = true)
+        }
+        return SearchResult(retrieveByEmbeddings(keys.map { it.embedding!! }, limit), literal = false)
+    }
+
+    /**
+     * Finds memories that contain the terms as they are written. The ones with more terms come first, then newer ones.
+     */
+    private fun searchLiterally(terms: List<String>, limit: Int): List<ScoredMemoryPoint> {
+        val matchedTerms = terms.distinct()
+            .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
+            .groupingBy { it }
+            .eachCount()
+        return orm.getMemoryPointsByIds(matchedTerms.keys)
+            .map { ScoredMemoryPoint(it, matchedTerms.getValue(it.id).toDouble()) }
+            .sortedWith(compareByDescending<ScoredMemoryPoint> { it.score }.thenByDescending { it.point.createdAt })
+            .take(limit)
     }
 
     /**

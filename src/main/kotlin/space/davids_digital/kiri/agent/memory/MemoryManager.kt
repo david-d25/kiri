@@ -71,15 +71,15 @@ class MemoryManager(
         )
         keyStrings: List<String>,
     ): String {
-        val keys = memoryService.getOrCreateKeys(keyStrings)
-        val memories = memoryService.retrieve(keys, 6)
+        val (memories, literal) = memoryService.search(keyStrings.filter { it.isNotBlank() }, 6)
+        val note = if (literal) "Search by meaning is unavailable now, only literal matches are shown. " else ""
         if (memories.isEmpty()) {
-            return "No memories found for the provided keys."
+            return note + "No memories found for the provided keys."
         }
         val shortIds = memoryService.resolveShortIds(memories.map { it.point.id })
         val now = ZonedDateTime.now()
         return buildString {
-            appendLine("Most relevant memories:")
+            appendLine(note + "Most relevant memories:")
             memories.forEach { memory ->
                 appendLine()
                 append("[id=")

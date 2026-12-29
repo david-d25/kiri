@@ -12,12 +12,18 @@ import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import space.davids_digital.kiri.orm.service.SettingOrmService
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
 
 @Service
 class OpenaiEmbeddingService(private val settings: SettingOrmService) {
     object SettingKeys {
         const val API_KEY = "integration.openai.apiKey"
+    }
+
+    private companion object {
+        /** The agent waits for embeddings when it uses memory, and the default is 10 minutes. */
+        val TIMEOUT: Duration = Duration.ofSeconds(20)
     }
 
     class ServiceDisabledException : RuntimeException()
@@ -52,7 +58,7 @@ class OpenaiEmbeddingService(private val settings: SettingOrmService) {
     }
 
     private fun buildClient(apiKey: String): OpenAIClient {
-        return OpenAIOkHttpClient.builder().apiKey(apiKey).build()
+        return OpenAIOkHttpClient.builder().apiKey(apiKey).timeout(TIMEOUT).build()
     }
 
     private fun requireClient() = clientRef.get() ?: throw ServiceDisabledException()

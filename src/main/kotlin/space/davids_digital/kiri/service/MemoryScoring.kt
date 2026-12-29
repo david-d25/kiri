@@ -38,9 +38,9 @@ object MemoryScoring {
         totalPoints: Long,
     ): List<Double> {
         val linkCounts = links.groupingBy { it.memoryKeyId }.eachCount()
-        val linkedKeys = keys.filter { it.id in linkCounts }
+        val linkedKeys = keys.filter { it.id in linkCounts && it.embedding != null }
         return queryEmbeddings.map { query ->
-            val nearest = linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding) } ?: return@map 1.0
+            val nearest = linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding!!) } ?: return@map 1.0
             ln(1.0 + totalPoints.toDouble() / linkCounts.getValue(nearest.id))
         }
     }
@@ -59,7 +59,8 @@ object MemoryScoring {
         val linksByKey = links.groupBy { it.memoryKeyId }
         return sumBestMatches(rarities, queryEmbeddings.map { query ->
             keys.flatMap { key ->
-                val similarity = cosineSimilarity(query, key.embedding)
+                val embedding = key.embedding ?: return@flatMap emptyList()
+                val similarity = cosineSimilarity(query, embedding)
                 linksByKey[key.id].orEmpty().map { it.memoryPointId to similarity * it.weight }
             }
         })

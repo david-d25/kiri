@@ -1,6 +1,5 @@
 package space.davids_digital.kiri.orm.service
 
-import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -74,27 +73,30 @@ class MemoryOrmService(
         return memoryPointMapper.toModel(entity)!!
     }
 
+    /**
+     * Creates a key or fills in the embedding of the existing one if it has none.
+     *
+     * @param embedding null if it can't be computed now. The key is not searchable by meaning until it is set.
+     */
     @Transactional
-    fun getOrCreateMemoryKey(keyText: String, embedding: FloatArray, embeddingModelId: Long): MemoryKey {
-        memoryKeyRepository.findByKeyText(keyText)?.let {
-            return memoryKeyMapper.toModel(it)!!
-        }
-
-        return try {
-            val saved = memoryKeyRepository.save(
-                MemoryKeyEntity().also {
-                    it.keyText = keyText
-                    it.embedding = embedding
-                    it.embeddingModel = embeddingModelRepository.getReferenceById(embeddingModelId)
-                }
-            )
-            memoryKeyMapper.toModel(saved)!!
-        } catch (e: DataIntegrityViolationException) {
-            memoryKeyRepository.findByKeyText(keyText)?.let {
-                memoryKeyMapper.toModel(it)!!
-            } ?: throw IllegalStateException("Race condition during memory key creation", e)
-        }
+    fun saveMemoryKey(keyText: String, embedding: FloatArray?, embeddingModelId: Long?): MemoryKey {
+        val saved = memoryKeyRepository.save(
+            MemoryKeyEntity().also {
+                it.keyText = keyText
+                it.embedding = embedding
+                it.embeddingModel = embeddingModelId?.let(embeddingModelRepository::getReferenceById)
+            }
+        )
+        return memoryKeyMapper.toModel(saved)!!
     }
+
+    @Transactional(readOnly = true)
+    fun findMemoryKeysWithoutEmbedding(limit: Int): List<MemoryKey> =
+        memoryKeyRepository.findWithoutEmbedding(limit).map { memoryKeyMapper.toModel(it)!! }
+
+    @Transactional(readOnly = true)
+    fun findMemoryPointIdsByTextOrKeyContaining(text: String, limit: Int): List<UUID> =
+        memoryPointRepository.findIdsByTextOrKeyContaining(text, limit)
 
     @Transactional
     fun getMemoryKeyByText(keyText: String): MemoryKey? {

@@ -99,7 +99,7 @@ class MemoryScoringTest {
 
         @Test
         fun `terms have equal rarity when nothing is linked to any key`() {
-            val rarities = MemoryScoring.rarities(listOf(cat.embedding, date.embedding), listOf(cat), emptyList(), 10)
+            val rarities = MemoryScoring.rarities(listOfNotNull(cat.embedding, date.embedding), listOf(cat), emptyList(), 10)
             assertEquals(listOf(1.0, 1.0), rarities)
         }
     }
@@ -131,7 +131,7 @@ class MemoryScoringTest {
         links: List<MemoryLink>,
         keys: List<MemoryKey> = listOf(cat, date, unrelated),
     ): Map<UUID, Double> {
-        val embeddings = query.map { it.embedding }
+        val embeddings = query.mapNotNull { it.embedding }
         return MemoryScoring.scoreByKeys(
             embeddings,
             MemoryScoring.rarities(embeddings, keys, links, totalPoints),

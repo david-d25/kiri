@@ -15,20 +15,23 @@ class MemoryKeyRepository(
         const val INDEX_SCAN_SIZE = 200
     }
 
+    /**
+     * A key without an embedding doesn't erase the embedding of an existing one.
+     */
     fun save(memoryKey: MemoryKeyEntity): MemoryKeyEntity {
         val sql = """
             insert into main.memory_keys(id, key_text, embedding_model_id, embedding)
             values (:id, :keyText, :embeddingModelId, :embedding)
-            on conflict (key_text) do update 
-                set embedding_model_id = EXCLUDED.embedding_model_id,
-                    embedding = EXCLUDED.embedding
+            on conflict (key_text) do update
+                set embedding_model_id = coalesce(EXCLUDED.embedding_model_id, memory_keys.embedding_model_id),
+                    embedding = coalesce(EXCLUDED.embedding, memory_keys.embedding)
             returning id, key_text, embedding_model_id, embedding
         """.trimIndent()
         val params = mapOf(
             "id" to memoryKey.id,
             "keyText" to memoryKey.keyText,
-            "embeddingModelId" to memoryKey.embeddingModel.id,
-            "embedding" to PgVectors.toPgObject(memoryKey.embedding)
+            "embeddingModelId" to memoryKey.embeddingModel?.id,
+            "embedding" to memoryKey.embedding?.let(PgVectors::toPgObject)
         )
         return jdbcTemplate.query(sql, params) { rs, _ ->
             mapRowToEntity(rs)
@@ -130,7 +133,8 @@ class MemoryKeyRepository(
         val sql = """
             select id, key_text, embedding_model_id, embedding
             from main.memory_keys k
-            where exists (select 1 from main.memory_links l where l.memory_key_id = k.id)
+            where embedding is not null
+                and exists (select 1 from main.memory_links l where l.memory_key_id = k.id)
             order by embedding <=> :embedding
             limit :limit
         """.trimIndent()
@@ -143,20 +147,29 @@ class MemoryKeyRepository(
         }
     }
 
+    fun findWithoutEmbedding(limit: Int): List<MemoryKeyEntity> {
+        val sql = """
+            select id, key_text, embedding_model_id, embedding
+            from main.memory_keys
+            where embedding is null and trim(key_text) <> ''
+            limit :limit
+        """.trimIndent()
+        return jdbcTemplate.query(sql, mapOf("limit" to limit)) { rs, _ -> mapRowToEntity(rs) }
+    }
+
     private fun mapRowToEntity(rs: ResultSet): MemoryKeyEntity {
         val id = rs.getObject("id", UUID::class.java)
         val keyText = rs.getString("key_text")
-        val embeddingModelId = rs.getLong("embedding_model_id").let {
-            if (rs.wasNull()) error("embedding_model_id is null") else it
-        }
+        val embeddingModelId = rs.getLong("embedding_model_id").takeUnless { rs.wasNull() }
         val embeddingString = rs.getString("embedding")
-        val embeddingArray = PgVectors.parse(embeddingString)
 
         return MemoryKeyEntity().also {
             it.id = id
             it.keyText = keyText
-            it.embeddingModel = embeddingModelRepository.findById(embeddingModelId).orElseThrow()
-            it.embedding = embeddingArray
+            it.embeddingModel = embeddingModelId?.let { modelId ->
+                embeddingModelRepository.findById(modelId).orElseThrow()
+            }
+            it.embedding = embeddingString?.let(PgVectors::parse)
         }
     }
 }

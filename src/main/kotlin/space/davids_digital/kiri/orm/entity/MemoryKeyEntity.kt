@@ -15,8 +15,8 @@ class MemoryKeyEntity {
 
     @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "embedding_model_id")
-    var embeddingModel: EmbeddingModelEntity = EmbeddingModelEntity()
+    var embeddingModel: EmbeddingModelEntity? = null
 
     @Column(name = "embedding")
-    var embedding: FloatArray = FloatArray(0)
+    var embedding: FloatArray? = null
 }

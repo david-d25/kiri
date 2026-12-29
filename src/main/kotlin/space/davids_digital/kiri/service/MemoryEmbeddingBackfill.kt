@@ -8,8 +8,9 @@ import space.davids_digital.kiri.integration.openai.OpenaiEmbeddingService
 import space.davids_digital.kiri.orm.service.MemoryOrmService
 
 /**
- * Makes memories without a text embedding searchable by text: the ones created before text search was introduced,
- * edited in the admin UI, or saved while the embedding API was unavailable.
+ * Computes missing embeddings of memory texts and keys, so that memories can be searched by meaning. Texts have none
+ * if they were saved before text search was introduced or edited in the admin UI. Anything has none if it was saved
+ * while the embedding service was unavailable.
  */
 @Service
 class MemoryEmbeddingBackfill(
@@ -25,15 +26,19 @@ class MemoryEmbeddingBackfill(
 
     @Scheduled(fixedDelay = INTERVAL_MS)
     fun run() {
+        val keys = memoryOrmService.findMemoryKeysWithoutEmbedding(BATCH_SIZE)
         val points = memoryOrmService.findMemoryPointsWithoutEmbedding(BATCH_SIZE)
-        if (points.isEmpty()) return
+        if (keys.isEmpty() && points.isEmpty()) return
         try {
-            runBlocking { memoryService.embedPoints(points) }
-            log.info("Embedded the texts of {} memories", points.size)
+            runBlocking {
+                if (keys.isNotEmpty()) memoryService.embedKeys(keys)
+                if (points.isNotEmpty()) memoryService.embedPoints(points)
+            }
+            log.info("Computed missing embeddings of {} memory keys and {} memory texts", keys.size, points.size)
         } catch (_: OpenaiEmbeddingService.ServiceDisabledException) {
-            log.debug("Embedding service is disabled, {} or more memories are not searchable by text", points.size)
+            log.debug("Embedding service is disabled, some memories are not searchable by meaning")
         } catch (e: Exception) {
-            log.warn("Failed to embed the texts of {} memories, will retry", points.size, e)
+            log.warn("Failed to compute missing memory embeddings, will retry", e)
         }
     }
 }
