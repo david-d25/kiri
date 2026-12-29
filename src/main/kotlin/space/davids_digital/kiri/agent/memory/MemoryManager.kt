@@ -41,8 +41,7 @@ class MemoryManager(
         value: String,
 
         @AgentToolParameter(
-            description = "IMPORTANT: will matter in years. NORMAL: will matter in a month. " +
-                    "TRIVIAL: small talk or a one-off request that tells nothing new about anyone; will not be stored"
+            description = "HIGH: will matter in years. NORMAL: will matter in a month. LOW: might be useful someday"
         )
         importance: MemoryImportance,
     ): String {
@@ -51,10 +50,6 @@ class MemoryManager(
         }
         if (value.isBlank()) {
             return "Value is empty"
-        }
-        if (importance.weight == null) {
-            log.info("Agent chose not to store a trivial memory")
-            return "Not stored: trivial"
         }
         val keys = memoryService.getOrCreateKeys(keyStrings.filter { it.isNotBlank() })
         val point = memoryService.getOrCreatePoint(value)

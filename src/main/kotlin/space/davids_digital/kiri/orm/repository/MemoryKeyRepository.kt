@@ -13,6 +13,9 @@ class MemoryKeyRepository(
 ) {
     private companion object {
         const val INDEX_SCAN_SIZE = 200
+
+        /** Blank keys can't be embedded, so they never wait for it. */
+        const val PENDING = "embedding is null and trim(key_text) <> ''"
     }
 
     /**
@@ -151,11 +154,17 @@ class MemoryKeyRepository(
         val sql = """
             select id, key_text, embedding_model_id, embedding
             from main.memory_keys
-            where embedding is null and trim(key_text) <> ''
+            where $PENDING
             limit :limit
         """.trimIndent()
         return jdbcTemplate.query(sql, mapOf("limit" to limit)) { rs, _ -> mapRowToEntity(rs) }
     }
+
+    fun countWithoutEmbedding(): Long = jdbcTemplate.queryForObject(
+        "select count(*) from main.memory_keys where $PENDING",
+        emptyMap<String, Any>(),
+        Long::class.java
+    ) ?: 0
 
     private fun mapRowToEntity(rs: ResultSet): MemoryKeyEntity {
         val id = rs.getObject("id", UUID::class.java)

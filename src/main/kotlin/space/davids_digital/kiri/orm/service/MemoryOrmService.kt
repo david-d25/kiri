@@ -225,6 +225,12 @@ class MemoryOrmService(
     fun countMemoryLinks(): Long = memoryLinkRepository.count()
 
     @Transactional(readOnly = true)
+    fun countMemoryPointsWithoutEmbedding(): Long = memoryPointEmbeddingRepository.countWithoutEmbedding()
+
+    @Transactional(readOnly = true)
+    fun countMemoryKeysWithoutEmbedding(): Long = memoryKeyRepository.countWithoutEmbedding()
+
+    @Transactional(readOnly = true)
     fun countLinksByMemoryPoints(pointIds: Collection<UUID>): Map<UUID, Int> {
         if (pointIds.isEmpty()) return emptyMap()
         return memoryLinkRepository.countByMemoryPointIds(pointIds)

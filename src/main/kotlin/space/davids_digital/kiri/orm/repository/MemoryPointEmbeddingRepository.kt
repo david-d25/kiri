@@ -13,6 +13,11 @@ import java.util.UUID
 class MemoryPointEmbeddingRepository(
     private val jdbcTemplate: NamedParameterJdbcTemplate,
 ) {
+    private companion object {
+        /** Blank texts can't be embedded, so they never wait for it. */
+        const val PENDING = "embedding is null and trim(value) <> ''"
+    }
+
     /**
      * Does nothing if the text has changed since it was read: the embedding would describe the old one.
      */
@@ -43,7 +48,7 @@ class MemoryPointEmbeddingRepository(
         val sql = """
             select id, value, created_at
             from main.memory_points
-            where embedding is null and trim(value) <> ''
+            where $PENDING
             order by created_at desc
             limit :limit
         """.trimIndent()
@@ -56,6 +61,12 @@ class MemoryPointEmbeddingRepository(
             )
         }
     }
+
+    fun countWithoutEmbedding(): Long = jdbcTemplate.queryForObject(
+        "select count(*) from main.memory_points where $PENDING",
+        emptyMap<String, Any>(),
+        Long::class.java
+    ) ?: 0
 
     fun findNearest(embedding: FloatArray, limit: Int): List<MemoryPointMatch> {
         val sql = """

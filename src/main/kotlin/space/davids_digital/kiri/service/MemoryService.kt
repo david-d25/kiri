@@ -41,7 +41,7 @@ class MemoryService(
         private const val LITERAL_SEARCH_SIZE = 200
 
         /** For memories created in the admin UI without any keys. */
-        private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight!!
+        private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight
     }
 
     private fun getEmbeddingModel(): EmbeddingModel =
@@ -120,12 +120,11 @@ class MemoryService(
         timestamp: ZonedDateTime,
         importance: MemoryImportance = MemoryImportance.NORMAL,
     ) {
-        val weight = requireNotNull(importance.weight) { "$importance memories are not stored" }
         keys.forEach { key ->
             orm.upsertMemoryLink(
                 memoryKeyId = key.id,
                 memoryPointId = point.id,
-                weight = weight,
+                weight = importance.weight,
                 timestamp = timestamp
             )
         }

@@ -21,7 +21,9 @@ class MemoryController(
         return MemoryStatsDto(
             totalPoints = memoryOrmService.countMemoryPoints(),
             totalKeys = memoryOrmService.countMemoryKeys(),
-            totalLinks = memoryOrmService.countMemoryLinks()
+            totalLinks = memoryOrmService.countMemoryLinks(),
+            pendingPoints = memoryOrmService.countMemoryPointsWithoutEmbedding(),
+            pendingKeys = memoryOrmService.countMemoryKeysWithoutEmbedding(),
         )
     }
 
