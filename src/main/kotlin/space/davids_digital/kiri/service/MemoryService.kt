@@ -76,73 +76,29 @@ class MemoryService(
 
     @Transactional(readOnly = true)
     fun retrieve(keys: List<MemoryKey>, limit: Int): List<ScoredMemoryPoint> {
-        val scoredPoints = mutableMapOf<MemoryPoint, Double>()
-
-        // To avoid missing high-weight links that are slightly more distant.
-        val expandedLimit = ceil(limit * maxWeight).toInt()
-
-        val candidateKeyIds = mutableSetOf<java.util.UUID>()
-        for (queryKey in keys) {
-            val nearestKeys = orm.findNearestMemoryKeys(queryKey.embedding, expandedLimit)
-            candidateKeyIds.addAll(nearestKeys.map { it.id })
-        }
-        val allLinks = orm.getMemoryLinksByMemoryKeys(candidateKeyIds)
-        val pointIds = allLinks.map { it.memoryPointId }.toSet()
-        val pointsMap = orm.getMemoryPointsByIds(pointIds).associateBy { it.id }
-        val keysMap = orm.getMemoryKeysByIds(candidateKeyIds).associateBy { it.id }
-
-        for (link in allLinks) {
-            val point = pointsMap[link.memoryPointId] ?: continue
-            val linkedKey = keysMap[link.memoryKeyId] ?: continue
-
-            // We'll accumulate scores over all queryKeys
-            for (queryKey in keys) {
-                val distance = cosineDistance(queryKey.embedding, linkedKey.embedding)
-                val score = calculateScore(distance, link.weight)
-                scoredPoints.merge(point, score) { old, new -> 2 * old * new / (old + new) }
-            }
-        }
-
-        return scoredPoints.entries
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { ScoredMemoryPoint(it.key, it.value) }
+        return retrieveByEmbeddings(keys.distinctBy { it.id }.map { it.embedding }, limit)
     }
 
     /**
      * Retrieves memory points by raw embeddings without persisting any keys.
-     * Uses the same scoring algorithm as retrieve() but works with transient embeddings.
      */
     @Transactional(readOnly = true)
     fun retrieveByEmbeddings(embeddings: List<FloatArray>, limit: Int): List<ScoredMemoryPoint> {
-        val scoredPoints = mutableMapOf<MemoryPoint, Double>()
+        // To avoid missing high-weight links that are slightly more distant.
         val expandedLimit = ceil(limit * maxWeight).toInt()
 
-        val candidateKeyIds = mutableSetOf<java.util.UUID>()
-        for (queryEmbedding in embeddings) {
-            val nearestKeys = orm.findNearestMemoryKeys(queryEmbedding, expandedLimit)
-            candidateKeyIds.addAll(nearestKeys.map { it.id })
-        }
-        val allLinks = orm.getMemoryLinksByMemoryKeys(candidateKeyIds)
-        val pointIds = allLinks.map { it.memoryPointId }.toSet()
-        val pointsMap = orm.getMemoryPointsByIds(pointIds).associateBy { it.id }
-        val keysMap = orm.getMemoryKeysByIds(candidateKeyIds).associateBy { it.id }
+        val candidateKeys = embeddings
+            .flatMap { orm.findNearestMemoryKeys(it, expandedLimit) }
+            .distinctBy { it.id }
+        if (candidateKeys.isEmpty()) return emptyList()
 
-        for (link in allLinks) {
-            val point = pointsMap[link.memoryPointId] ?: continue
-            val linkedKey = keysMap[link.memoryKeyId] ?: continue
-
-            for (queryEmbedding in embeddings) {
-                val distance = cosineDistance(queryEmbedding, linkedKey.embedding)
-                val score = calculateScore(distance, link.weight)
-                scoredPoints.merge(point, score) { old, new -> 2 * old * new / (old + new) }
-            }
-        }
-
-        return scoredPoints.entries
-            .sortedByDescending { it.value }
+        val links = orm.getMemoryLinksByMemoryKeys(candidateKeys.map { it.id })
+        val scores = MemoryScoring.score(embeddings, candidateKeys, links, orm.countMemoryPoints())
+        // Points that share a key often tie, so recency decides instead of the order of rows in the database.
+        return orm.getMemoryPointsByIds(scores.keys)
+            .map { ScoredMemoryPoint(it, scores.getValue(it.id)) }
+            .sortedWith(compareByDescending<ScoredMemoryPoint> { it.score }.thenByDescending { it.point.createdAt })
             .take(limit)
-            .map { ScoredMemoryPoint(it.key, it.value) }
     }
 
     /**
@@ -212,19 +168,7 @@ class MemoryService(
         }
     }
 
-    private fun calculateScore(distance: Double, weight: Double): Double {
-        val epsilon = 1e-3
-        return (1.0 / (distance + epsilon)) * weight
-    }
-
     private fun clamp(weight: Double): Double {
         return min(maxWeight, max(minWeight, weight))
-    }
-
-    private fun cosineDistance(vec1: FloatArray, vec2: FloatArray): Double {
-        val dotProduct = vec1.zip(vec2).map { it.first * it.second }.sum()
-        val norm1 = kotlin.math.sqrt(vec1.map { it * it }.sum())
-        val norm2 = kotlin.math.sqrt(vec2.map { it * it }.sum())
-        return 1.0 - (dotProduct / (norm1 * norm2 + 1e-9))
     }
 }
