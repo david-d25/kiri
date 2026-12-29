@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException
 import space.davids_digital.kiri.model.MemoryKey
 import space.davids_digital.kiri.model.MemoryLink
 import space.davids_digital.kiri.model.MemoryPoint
+import space.davids_digital.kiri.model.MemoryPointMatch
 import space.davids_digital.kiri.orm.entity.MemoryKeyEntity
 import space.davids_digital.kiri.orm.entity.MemoryLinkEntity
 import space.davids_digital.kiri.orm.entity.MemoryPointEntity
@@ -21,6 +22,7 @@ import space.davids_digital.kiri.orm.mapper.MemoryPointEntityMapper
 import space.davids_digital.kiri.orm.repository.EmbeddingModelRepository
 import space.davids_digital.kiri.orm.repository.MemoryKeyRepository
 import space.davids_digital.kiri.orm.repository.MemoryLinkRepository
+import space.davids_digital.kiri.orm.repository.MemoryPointEmbeddingRepository
 import space.davids_digital.kiri.orm.repository.MemoryPointRepository
 import java.time.ZonedDateTime
 import java.util.*
@@ -29,6 +31,7 @@ import java.util.*
 class MemoryOrmService(
     private val memoryKeyRepository: MemoryKeyRepository,
     private val memoryPointRepository: MemoryPointRepository,
+    private val memoryPointEmbeddingRepository: MemoryPointEmbeddingRepository,
     private val memoryLinkRepository: MemoryLinkRepository,
     private val embeddingModelRepository: EmbeddingModelRepository,
     private val memoryKeyMapper: MemoryKeyEntityMapper,
@@ -99,9 +102,25 @@ class MemoryOrmService(
     }
 
     @Transactional(readOnly = true)
-    fun findNearestMemoryKeys(embedding: FloatArray, limit: Int): List<MemoryKey> {
-        return memoryKeyRepository.findNearest(embedding, limit).map { memoryKeyMapper.toModel(it)!! }
+    fun findNearestLinkedMemoryKeys(embedding: FloatArray, limit: Int): List<MemoryKey> {
+        return memoryKeyRepository.findNearestLinked(embedding, limit).map { memoryKeyMapper.toModel(it)!! }
     }
+
+    @Transactional(readOnly = true)
+    fun findNearestMemoryPoints(embedding: FloatArray, limit: Int): List<MemoryPointMatch> =
+        memoryPointEmbeddingRepository.findNearest(embedding, limit)
+
+    @Transactional(readOnly = true)
+    fun findMemoryPointsWithoutEmbedding(limit: Int): List<MemoryPoint> =
+        memoryPointEmbeddingRepository.findWithoutEmbedding(limit)
+
+    @Transactional
+    fun saveMemoryPointEmbedding(point: MemoryPoint, embeddingModelId: Long, embedding: FloatArray) =
+        memoryPointEmbeddingRepository.save(point, embeddingModelId, embedding)
+
+    @Transactional(readOnly = true)
+    fun getMemoryLinksByMemoryPoints(pointIds: Collection<UUID>): List<MemoryLink> =
+        memoryLinkRepository.findByMemoryPointIdIn(pointIds).map { memoryLinkMapper.toModel(it)!! }
 
     @Transactional(readOnly = true)
     fun getMemoryLinksByMemoryPoint(memoryPointId: UUID): List<MemoryLink> =
@@ -189,7 +208,9 @@ class MemoryOrmService(
     fun updateMemoryPointValue(id: UUID, value: String): MemoryPoint {
         val entity = memoryPointRepository.findById(id).orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Memory point not found: $id") }
         entity.value = value
-        return memoryPointMapper.toModel(memoryPointRepository.save(entity))!!
+        val updated = memoryPointRepository.save(entity)
+        memoryPointEmbeddingRepository.clear(id) // It describes the old text
+        return memoryPointMapper.toModel(updated)!!
     }
 
     @Transactional(readOnly = true)

@@ -11,6 +11,10 @@ class MemoryKeyRepository(
     private val jdbcTemplate: NamedParameterJdbcTemplate,
     private val embeddingModelRepository: EmbeddingModelRepository,
 ) {
+    private companion object {
+        const val INDEX_SCAN_SIZE = 200
+    }
+
     fun save(memoryKey: MemoryKeyEntity): MemoryKeyEntity {
         val sql = """
             insert into main.memory_keys(id, key_text, embedding_model_id, embedding)
@@ -24,7 +28,7 @@ class MemoryKeyRepository(
             "id" to memoryKey.id,
             "keyText" to memoryKey.keyText,
             "embeddingModelId" to memoryKey.embeddingModel.id,
-            "embedding" to floatArrayToPgVector(memoryKey.embedding)
+            "embedding" to PgVectors.toPgObject(memoryKey.embedding)
         )
         return jdbcTemplate.query(sql, params) { rs, _ ->
             mapRowToEntity(rs)
@@ -111,15 +115,27 @@ class MemoryKeyRepository(
         )
     }
 
-    fun findNearest(embedding: FloatArray, limit: Int): List<MemoryKeyEntity> {
+    /**
+     * Finds the keys closest to [embedding] among the ones linked to at least one memory.
+     * Keys without links are leftovers of past queries, stored only to reuse their embeddings.
+     */
+    fun findNearestLinked(embedding: FloatArray, limit: Int): List<MemoryKeyEntity> {
+        // The index is approximate and rows are filtered after it is scanned, so by default there may be fewer
+        // rows than requested. Lasts until the end of the transaction.
+        jdbcTemplate.queryForObject(
+            "select set_config('hnsw.ef_search', :efSearch, true)",
+            mapOf("efSearch" to INDEX_SCAN_SIZE.toString()),
+            String::class.java
+        )
         val sql = """
             select id, key_text, embedding_model_id, embedding
-            from main.memory_keys
-            order by l2_distance(embedding, :embedding::vector)
+            from main.memory_keys k
+            where exists (select 1 from main.memory_links l where l.memory_key_id = k.id)
+            order by embedding <=> :embedding
             limit :limit
         """.trimIndent()
         val params = mapOf(
-            "embedding" to floatArrayToPgVector(embedding),
+            "embedding" to PgVectors.toPgObject(embedding),
             "limit" to limit
         )
         return jdbcTemplate.query(sql, params) { rs, _ ->
@@ -134,7 +150,7 @@ class MemoryKeyRepository(
             if (rs.wasNull()) error("embedding_model_id is null") else it
         }
         val embeddingString = rs.getString("embedding")
-        val embeddingArray = parsePgVectorString(embeddingString)
+        val embeddingArray = PgVectors.parse(embeddingString)
 
         return MemoryKeyEntity().also {
             it.id = id
@@ -142,40 +158,5 @@ class MemoryKeyRepository(
             it.embeddingModel = embeddingModelRepository.findById(embeddingModelId).orElseThrow()
             it.embedding = embeddingArray
         }
-    }
-
-
-    private fun floatArrayToString(array: FloatArray): String {
-        return array.joinToString(prefix = "[", postfix = "]", separator = ",")
-    }
-
-    private fun floatArrayToPgVector(array: FloatArray): Any {
-        if (array.isEmpty()) {
-            val pgObject = org.postgresql.util.PGobject()
-            pgObject.type = "vector"
-            pgObject.value = "[]"
-            return pgObject
-        }
-        val pgObject = org.postgresql.util.PGobject()
-        pgObject.type = "vector"
-        pgObject.value = array.joinToString(
-            prefix = "[", postfix = "]", separator = ", "
-        ) { it.toString() }
-        return pgObject
-    }
-
-    private fun parsePgVectorString(text: String?): FloatArray {
-        if (text.isNullOrBlank()) {
-            return floatArrayOf()
-        }
-        val trimmed = text.trim()
-        if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
-            return floatArrayOf()
-        }
-        val inner = trimmed.substring(1, trimmed.length - 1).trim()
-        if (inner.isEmpty()) {
-            return floatArrayOf()
-        }
-        return inner.split(",").map { it.trim().toFloat() }.toFloatArray()
     }
 }

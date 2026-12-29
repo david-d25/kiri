@@ -72,9 +72,10 @@ class FilesApp(private val temporaryFiles: TemporaryFilesService) : AgentApp("fi
 `AgentToolScanner` reflects over these, `AgentToolParameterMapper` derives the JSON schema from the
 Kotlin signature, and `ToolCallExecutor` dispatches calls back. No schema is written by hand.
 
-**Memory** is key/value pairs retrieved by semantic similarity of their keys, stored in PostgreSQL via
-pgvector. The agent chooses for itself when to `memorize`, `query` and `forget` — nothing is written
-automatically.
+**Memory** is a set of short facts, each with several keys, stored in PostgreSQL via pgvector. A query is
+compared both with the keys and with the text of the facts, and the best matches of both are returned. The
+agent chooses for itself when to `memorize`, `query` and `forget`, and how important a fact is — nothing is
+written automatically.
 
 ## What's in the box
 
