@@ -38,10 +38,8 @@ object MemoryScoring {
         totalPoints: Long,
     ): List<Double> {
         val linkCounts = links.groupingBy { it.memoryKeyId }.eachCount()
-        val linkedKeys = keys.filter { it.id in linkCounts && it.embedding != null }
-        return queryEmbeddings.map { query ->
-            val nearest = linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding!!) } ?: return@map 1.0
-            ln(1.0 + totalPoints.toDouble() / linkCounts.getValue(nearest.id))
+        return nearestKeys(queryEmbeddings, keys, links).map { nearest ->
+            if (nearest == null) 1.0 else ln(1.0 + totalPoints.toDouble() / linkCounts.getValue(nearest.id))
         }
     }
 
@@ -79,6 +77,35 @@ object MemoryScoring {
     ): Map<UUID, Double> = sumBestMatches(rarities, matches.map { points ->
         points.map { it.pointId to it.similarity * weights.getValue(it.pointId) }
     })
+
+    /**
+     * Finds the closest linked key for every query embedding.
+     */
+    fun nearestKeys(
+        queryEmbeddings: List<FloatArray>,
+        keys: Collection<MemoryKey>,
+        links: Collection<MemoryLink>,
+    ): List<MemoryKey?> {
+        val linkedKeyIds = links.map { it.memoryKeyId }.toSet()
+        val linkedKeys = keys.filter { it.id in linkedKeyIds && it.embedding != null }
+        return queryEmbeddings.map { query -> linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding!!) } }
+    }
+
+    /**
+     * Lowers scores of points that share keys with the ones already seen, so that new names and topics come up.
+     * A point loses half of its score at most: it can still be the best answer to the query.
+     *
+     * @param keysByPoint ids of linked keys by memory point id
+     * @param seenKeys keys of the seen points, except for the ones the query is about
+     */
+    fun preferUnseen(
+        scores: Map<UUID, Double>,
+        keysByPoint: Map<UUID, Set<UUID>>,
+        seenKeys: Set<UUID>,
+    ): Map<UUID, Double> = scores.mapValues { (pointId, score) ->
+        val keys = keysByPoint[pointId].orEmpty()
+        if (keys.isEmpty()) score else score * (1 - 0.5 * keys.count { it in seenKeys } / keys.size)
+    }
 
     /**
      * Takes items from both rankings in turn, starting with [first], until there are [limit] distinct ones.

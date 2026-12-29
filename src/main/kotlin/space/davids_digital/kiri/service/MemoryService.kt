@@ -40,6 +40,12 @@ class MemoryService(
         /** Candidates per term, has to be enough to notice memories that contain several terms. */
         private const val LITERAL_SEARCH_SIZE = 200
 
+        /** Candidates per term. The vector index doesn't return more, see `hnsw.ef_search` in MemoryKeyRepository. */
+        private const val MAX_CANDIDATES = 200
+
+        /** Enough to cover different spellings of the same topic. */
+        private const val TOPIC_KEYS = 12
+
         /** For memories created in the admin UI without any keys. */
         private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight
     }
@@ -135,22 +141,30 @@ class MemoryService(
      */
     data class SearchResult(val memories: List<ScoredMemoryPoint>, val literal: Boolean)
 
-    suspend fun search(terms: List<String>, limit: Int): SearchResult {
+    /**
+     * @param seen memories to skip. The ones similar to them are ranked lower.
+     */
+    suspend fun search(terms: List<String>, limit: Int, seen: Set<java.util.UUID> = emptySet()): SearchResult {
         val keys = try {
             getOrCreateEmbeddedKeys(terms)
         } catch (e: Exception) {
             log.warn("Failed to embed the query, falling back to literal search", e)
-            return SearchResult(searchLiterally(terms, limit), literal = true)
+            return SearchResult(searchLiterally(terms, limit, seen), literal = true)
         }
-        return SearchResult(retrieveByEmbeddings(keys.map { it.embedding!! }, limit), literal = false)
+        return SearchResult(retrieveByEmbeddings(keys.map { it.embedding!! }, limit, seen), literal = false)
     }
 
     /**
      * Finds memories that contain the terms as they are written. The ones with more terms come first, then newer ones.
      */
-    private fun searchLiterally(terms: List<String>, limit: Int): List<ScoredMemoryPoint> {
+    private fun searchLiterally(
+        terms: List<String>,
+        limit: Int,
+        seen: Set<java.util.UUID>,
+    ): List<ScoredMemoryPoint> {
         val matchedTerms = terms.distinct()
             .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
+            .filter { it !in seen }
             .groupingBy { it }
             .eachCount()
         return orm.getMemoryPointsByIds(matchedTerms.keys)
@@ -162,21 +176,31 @@ class MemoryService(
     /**
      * Retrieves memory points by raw embeddings without persisting any keys.
      * The result is a mix of the best matches by keys and by text, see [MemoryScoring].
+     *
+     * @param seen memories to skip. The ones similar to them are ranked lower.
      */
     @Transactional(readOnly = true)
-    fun retrieveByEmbeddings(embeddings: List<FloatArray>, limit: Int): List<ScoredMemoryPoint> {
+    fun retrieveByEmbeddings(
+        embeddings: List<FloatArray>,
+        limit: Int,
+        seen: Set<java.util.UUID> = emptySet(),
+    ): List<ScoredMemoryPoint> {
         // To avoid missing high-weight links that are slightly more distant.
-        val expandedLimit = ceil(limit * maxWeight).toInt()
+        val expandedLimit = (ceil(limit * maxWeight).toInt() + seen.size).coerceAtMost(max(limit, MAX_CANDIDATES))
 
         val candidateKeys = embeddings
             .flatMap { orm.findNearestLinkedMemoryKeys(it, expandedLimit) }
             .distinctBy { it.id }
         val keyLinks = orm.getMemoryLinksByMemoryKeys(candidateKeys.map { it.id })
         val rarities = MemoryScoring.rarities(embeddings, candidateKeys, keyLinks, orm.countMemoryPoints())
-        val scoresByKeys = MemoryScoring.scoreByKeys(embeddings, rarities, candidateKeys, keyLinks)
+        val allScoresByKeys = MemoryScoring.scoreByKeys(embeddings, rarities, candidateKeys, keyLinks)
 
         val textMatches = embeddings.map { orm.findNearestMemoryPoints(it, expandedLimit) }
-        val scoresByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
+        val allScoresByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
+
+        val topicKeyIds = MemoryScoring.nearestKeys(embeddings, candidateKeys, keyLinks).mapNotNull { it?.id }.toSet()
+        val scoresByKeys = skipSeen(allScoresByKeys, seen, topicKeyIds)
+        val scoresByText = skipSeen(allScoresByText, seen, topicKeyIds)
 
         val points = orm.getMemoryPointsByIds(scoresByKeys.keys + scoresByText.keys).associateBy { it.id }
         fun rank(scores: Map<java.util.UUID, Double>) = scores.keys
@@ -187,6 +211,40 @@ class MemoryService(
         return MemoryScoring.merge(rank(scoresByKeys), rank(scoresByText), limit).map {
             ScoredMemoryPoint(it, max(scoresByKeys[it.id] ?: 0.0, scoresByText[it.id] ?: 0.0))
         }
+    }
+
+    /**
+     * @param topicKeyIds keys the query is about. Sharing them with a seen memory doesn't make a memory similar to it.
+     */
+    private fun skipSeen(
+        scores: Map<java.util.UUID, Double>,
+        seen: Set<java.util.UUID>,
+        topicKeyIds: Set<java.util.UUID>,
+    ): Map<java.util.UUID, Double> {
+        if (seen.isEmpty()) return scores
+        val keysByPoint = orm.getMemoryLinksByMemoryPoints(scores.keys + seen)
+            .groupBy({ it.memoryPointId }, { it.memoryKeyId })
+            .mapValues { it.value.toSet() }
+        val seenKeys = seen.flatMap { keysByPoint[it].orEmpty() }.toSet() - topicKeyIds
+        return MemoryScoring.preferUnseen(scores - seen, keysByPoint, seenKeys)
+    }
+
+    /**
+     * Finds keys of all memories on the [topic], the most frequent first.
+     */
+    suspend fun findRelatedKeys(topic: String, limit: Int): List<String> {
+        val pointIds = try {
+            val embedding = getOrCreateEmbeddedKeys(listOf(topic)).first().embedding!!
+            val topicKeys = orm.findNearestLinkedMemoryKeys(embedding, TOPIC_KEYS)
+            orm.getMemoryLinksByMemoryKeys(topicKeys.map { it.id }).map { it.memoryPointId }.toSet()
+        } catch (e: Exception) {
+            log.warn("Failed to embed the topic, falling back to literal search", e)
+            orm.findMemoryPointIdsByTextOrKeyContaining(topic, LITERAL_SEARCH_SIZE).toSet()
+        }
+        val counts = orm.getMemoryLinksByMemoryPoints(pointIds).groupingBy { it.memoryKeyId }.eachCount()
+        val keyIds = counts.entries.sortedByDescending { it.value }.take(limit).map { it.key }
+        val keys = orm.getMemoryKeysByIds(keyIds).associateBy { it.id }
+        return keyIds.mapNotNull { keys[it]?.keyText }
     }
 
     /** Weight is stored per link, and a text match has no link, so the strongest one of the point is used. */
@@ -224,7 +282,8 @@ class MemoryService(
     @Transactional(readOnly = true)
     fun resolveMemoryPointIdFromHex(hex: String): List<java.util.UUID> {
         val normalized = hex.replace("-", "").lowercase()
-        if (normalized.isEmpty()) return emptyList()
+        // Anything else could be a wildcard for the search by prefix
+        if (normalized.isEmpty() || normalized.any { it !in '0'..'9' && it !in 'a'..'f' }) return emptyList()
         if (normalized.length == 32) {
             val full = buildString {
                 append(normalized, 0, 8); append('-')

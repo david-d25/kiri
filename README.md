@@ -75,7 +75,8 @@ Kotlin signature, and `ToolCallExecutor` dispatches calls back. No schema is wri
 **Memory** is a set of short facts, each with several keys, stored in PostgreSQL via pgvector. A query is
 compared both with the keys and with the text of the facts, and the best matches of both are returned. The
 agent chooses for itself when to `memorize`, `query` and `forget`, and how important a fact is — nothing is
-written automatically.
+written automatically. To collect a list, it can ask for memories other than the ones it has seen, or for all
+keys related to a topic.
 
 ## What's in the box
 

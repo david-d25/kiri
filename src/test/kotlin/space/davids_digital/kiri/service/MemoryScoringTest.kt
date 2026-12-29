@@ -30,6 +30,19 @@ class MemoryScoringTest {
         link(date, dateOnly),
     ) + List(50) { link(date, UUID.randomUUID()) }
 
+    @Test
+    fun `points sharing keys with the seen ones are lowered, but not more than by half`() {
+        val (seenKey, newKey) = List(2) { UUID.randomUUID() }
+        val points = List(4) { UUID.randomUUID() }
+        val keysByPoint = mapOf(
+            points[0] to setOf(newKey),
+            points[1] to setOf(newKey, seenKey),
+            points[2] to setOf(seenKey),
+        )
+        val scores = MemoryScoring.preferUnseen(points.associateWith { 1.0 }, keysByPoint, setOf(seenKey))
+        assertEquals(listOf(1.0, 0.75, 0.5, 1.0), points.map(scores::getValue))
+    }
+
     @Nested
     inner class ByKeys {
         @Test

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito.anyInt
 import org.mockito.Mockito.eq
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import space.davids_digital.kiri.integration.openai.OpenaiEmbeddingService
 import space.davids_digital.kiri.model.MemoryKey
@@ -45,6 +46,25 @@ class MemoryServiceTest {
 
         assertTrue(result.literal)
         assertEquals(listOf(both, new), result.memories.map { it.point })
+    }
+
+    @Test
+    fun `literal search skips seen memories`(): Unit = runBlocking {
+        val seen = point(year = 2026)
+        val other = point(year = 2025)
+        `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("Eva") ?: "", anyInt()))
+            .thenReturn(listOf(seen.id, other.id))
+        `when`(orm.getMemoryPointsByIds(setOf(other.id))).thenReturn(listOf(other))
+
+        val result = service.search(listOf("Eva"), 2, setOf(seen.id))
+
+        assertEquals(listOf(other), result.memories.map { it.point })
+    }
+
+    @Test
+    fun `ids that are not hexadecimal match nothing`() {
+        listOf("", "%", "_", "zzz").forEach { assertEquals(emptyList<UUID>(), service.resolveMemoryPointIdFromHex(it)) }
+        verifyNoInteractions(orm)
     }
 
     private fun point(year: Int) =
