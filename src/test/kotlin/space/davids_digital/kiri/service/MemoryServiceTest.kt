@@ -49,14 +49,15 @@ class MemoryServiceTest {
     }
 
     @Test
-    fun `literal search skips seen memories`(): Unit = runBlocking {
-        val seen = point(year = 2026)
+    fun `literal search leaves out excluded keys`(): Unit = runBlocking {
+        val aboutEva = point(year = 2026)
         val other = point(year = 2025)
-        `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("Eva") ?: "", anyInt()))
-            .thenReturn(listOf(seen.id, other.id))
+        `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("chat") ?: "", anyInt()))
+            .thenReturn(listOf(aboutEva.id, other.id))
+        `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("Eva") ?: "", anyInt())).thenReturn(listOf(aboutEva.id))
         `when`(orm.getMemoryPointsByIds(setOf(other.id))).thenReturn(listOf(other))
 
-        val result = service.search(listOf("Eva"), 2, setOf(seen.id))
+        val result = service.search(listOf("chat"), 2, exclude = listOf("Eva"))
 
         assertEquals(listOf(other), result.memories.map { it.point })
     }

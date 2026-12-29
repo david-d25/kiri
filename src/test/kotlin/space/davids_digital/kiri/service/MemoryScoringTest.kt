@@ -31,16 +31,12 @@ class MemoryScoringTest {
     ) + List(50) { link(date, UUID.randomUUID()) }
 
     @Test
-    fun `points sharing keys with the seen ones are lowered, but not more than by half`() {
-        val (seenKey, newKey) = List(2) { UUID.randomUUID() }
-        val points = List(4) { UUID.randomUUID() }
-        val keysByPoint = mapOf(
-            points[0] to setOf(newKey),
-            points[1] to setOf(newKey, seenKey),
-            points[2] to setOf(seenKey),
+    fun `the closer a point is to an excluded key, the lower its score`() {
+        val scores = MemoryScoring.demote(
+            scores = mapOf(catOnly to 2.0, dateOnly to 2.0, catAndDate to 2.0),
+            excludedSimilarities = mapOf(catOnly to 1.0, dateOnly to 0.25),
         )
-        val scores = MemoryScoring.preferUnseen(points.associateWith { 1.0 }, keysByPoint, setOf(seenKey))
-        assertEquals(listOf(1.0, 0.75, 0.5, 1.0), points.map(scores::getValue))
+        assertEquals(mapOf(catOnly to 0.0, dateOnly to 1.5, catAndDate to 2.0), scores)
     }
 
     @Nested

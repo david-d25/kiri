@@ -24,7 +24,7 @@ class MemoryManager(
 ) : AgentToolProvider {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    override fun getAvailableAgentToolMethods() = listOf(::memorize, ::query, ::relatedKeys, ::forget)
+    override fun getAvailableAgentToolMethods() = listOf(::memorize, ::query, ::forget)
 
     @AgentToolMethod(description = "Remember something to general purpose memory")
     suspend fun memorize(
@@ -67,15 +67,19 @@ class MemoryManager(
         keyStrings: List<String>,
 
         @AgentToolParameter(
-            description = "Ids of memories you have already seen, to get other ones. Useful to collect a list"
+            description = "Keys to avoid, memories with similar ones come last. " +
+                    "To collect a list, repeat the query and exclude everything you have already found"
         )
         exclude: List<String> = emptyList(),
     ): String {
-        val seen = exclude.mapNotNull { memoryService.resolveMemoryPointIdFromHex(it).singleOrNull() }.toSet()
-        val (memories, literal) = memoryService.search(keyStrings.filter { it.isNotBlank() }, SEARCH_SIZE, seen)
+        val (memories, literal) = memoryService.search(
+            terms = keyStrings.filter { it.isNotBlank() },
+            limit = 6,
+            exclude = exclude.filter { it.isNotBlank() },
+        )
         val note = if (literal) "Search by meaning is unavailable now, only literal matches are shown. " else ""
         if (memories.isEmpty()) {
-            return note + if (seen.isEmpty()) "No memories found for the provided keys." else "No other memories found."
+            return note + "No memories found for the provided keys."
         }
         val shortIds = memoryService.resolveShortIds(memories.map { it.point.id })
         val now = ZonedDateTime.now()
@@ -91,16 +95,6 @@ class MemoryManager(
                 appendLine(memory.point.value)
             }
         }
-    }
-
-    @AgentToolMethod(
-        description = "Lists keys of all memories on a topic, the most frequent first. " +
-                "A cheap way to see which people and subjects it involves"
-    )
-    suspend fun relatedKeys(topic: String): String {
-        if (topic.isBlank()) return "Topic is empty"
-        val keys = memoryService.findRelatedKeys(topic, RELATED_KEYS_SIZE)
-        return if (keys.isEmpty()) "No memories found on this topic." else keys.joinToString("; ")
     }
 
     @AgentToolMethod(
@@ -137,9 +131,6 @@ class MemoryManager(
     }
 
     companion object {
-        private const val SEARCH_SIZE = 6
-        private const val RELATED_KEYS_SIZE = 100
-
         private val ABSOLUTE_DATE_FORMAT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm 'UTC'")
     }

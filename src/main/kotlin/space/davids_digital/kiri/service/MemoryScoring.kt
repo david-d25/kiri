@@ -38,8 +38,10 @@ object MemoryScoring {
         totalPoints: Long,
     ): List<Double> {
         val linkCounts = links.groupingBy { it.memoryKeyId }.eachCount()
-        return nearestKeys(queryEmbeddings, keys, links).map { nearest ->
-            if (nearest == null) 1.0 else ln(1.0 + totalPoints.toDouble() / linkCounts.getValue(nearest.id))
+        val linkedKeys = keys.filter { it.id in linkCounts && it.embedding != null }
+        return queryEmbeddings.map { query ->
+            val nearest = linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding!!) } ?: return@map 1.0
+            ln(1.0 + totalPoints.toDouble() / linkCounts.getValue(nearest.id))
         }
     }
 
@@ -79,33 +81,15 @@ object MemoryScoring {
     })
 
     /**
-     * Finds the closest linked key for every query embedding.
-     */
-    fun nearestKeys(
-        queryEmbeddings: List<FloatArray>,
-        keys: Collection<MemoryKey>,
-        links: Collection<MemoryLink>,
-    ): List<MemoryKey?> {
-        val linkedKeyIds = links.map { it.memoryKeyId }.toSet()
-        val linkedKeys = keys.filter { it.id in linkedKeyIds && it.embedding != null }
-        return queryEmbeddings.map { query -> linkedKeys.maxByOrNull { cosineSimilarity(query, it.embedding!!) } }
-    }
-
-    /**
-     * Lowers scores of points that share keys with the ones already seen, so that new names and topics come up.
-     * A point loses half of its score at most: it can still be the best answer to the query.
+     * Lowers scores of points that match what the query excludes: the closer the match, the stronger. An exact match
+     * leaves nothing of the score.
      *
-     * @param keysByPoint ids of linked keys by memory point id
-     * @param seenKeys keys of the seen points, except for the ones the query is about
+     * @param excludedSimilarities similarity of the point to the closest excluded term by memory point id
      */
-    fun preferUnseen(
-        scores: Map<UUID, Double>,
-        keysByPoint: Map<UUID, Set<UUID>>,
-        seenKeys: Set<UUID>,
-    ): Map<UUID, Double> = scores.mapValues { (pointId, score) ->
-        val keys = keysByPoint[pointId].orEmpty()
-        if (keys.isEmpty()) score else score * (1 - 0.5 * keys.count { it in seenKeys } / keys.size)
-    }
+    fun demote(scores: Map<UUID, Double>, excludedSimilarities: Map<UUID, Double>): Map<UUID, Double> =
+        scores.mapValues { (pointId, score) ->
+            score * (1 - (excludedSimilarities[pointId] ?: 0.0).coerceIn(0.0, 1.0))
+        }
 
     /**
      * Takes items from both rankings in turn, starting with [first], until there are [limit] distinct ones.
