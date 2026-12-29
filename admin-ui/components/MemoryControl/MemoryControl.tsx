@@ -104,9 +104,11 @@ export default function MemoryControl() {
                         <div className={s.statsBar}>
                             <span className={s.statItem}>
                                 <span className={s.statValue}>{stats.data.totalPoints}</span> points
+                                {renderPending(stats.data.pendingPoints)}
                             </span>
                             <span className={s.statItem}>
                                 <span className={s.statValue}>{stats.data.totalKeys}</span> keys
+                                {renderPending(stats.data.pendingKeys)}
                             </span>
                             <span className={s.statItem}>
                                 <span className={s.statValue}>{stats.data.totalLinks}</span> links
@@ -158,6 +160,11 @@ export default function MemoryControl() {
             </Container>
         </div>
     );
+
+    function renderPending(count: number): JSX.Element | null {
+        if (count === 0) return null;
+        return <span className={s.pending}>{count} awaiting embedding</span>;
+    }
 
     function renderTextSearchResults(): JSX.Element {
         return (

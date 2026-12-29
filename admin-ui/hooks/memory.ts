@@ -14,7 +14,14 @@ export function useMemoryStats(): UseQueryResult<MemoryStatsDto, Error> {
         ['memory', 'stats'],
         '/memory/stats',
         undefined,
-        { staleTime: 5000 }
+        {
+            staleTime: 5000,
+            // Embeddings are computed in the background, follow the progress until there is nothing left
+            refetchInterval: query => {
+                const stats = query.state.data;
+                return stats && stats.pendingPoints + stats.pendingKeys > 0 ? 10_000 : false;
+            }
+        }
     );
 }
 

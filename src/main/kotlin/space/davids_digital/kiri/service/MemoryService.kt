@@ -1,10 +1,14 @@
 package space.davids_digital.kiri.service
 
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import space.davids_digital.kiri.integration.openai.OpenaiEmbeddingService
+import space.davids_digital.kiri.model.EmbeddingModel
+import space.davids_digital.kiri.model.MemoryImportance
 import space.davids_digital.kiri.model.MemoryKey
 import space.davids_digital.kiri.model.MemoryPoint
+import space.davids_digital.kiri.model.MemoryPointMatch
 import space.davids_digital.kiri.model.ScoredMemoryPoint
 import space.davids_digital.kiri.orm.service.EmbeddingModelOrmService
 import space.davids_digital.kiri.orm.service.MemoryOrmService
@@ -20,10 +24,28 @@ class MemoryService(
     private val openAiEmbeddingService: OpenaiEmbeddingService,
     private val embeddingModelOrmService: EmbeddingModelOrmService
 ) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     val decayRate: Double = 0.99
-    val reinforcementFactor: Double = 0.05
     val minWeight: Double = 0.01
     val maxWeight: Double = 2.0
+
+    companion object {
+        private const val EMBEDDING_MODEL = "text-embedding-3-large"
+        private const val EMBEDDING_DIMENSIONS = 2000
+
+        /** Keeps the text within the input limit of the embedding model. */
+        private const val MAX_EMBEDDED_TEXT_LENGTH = 8000
+
+        /** Candidates per term, has to be enough to notice memories that contain several terms. */
+        private const val LITERAL_SEARCH_SIZE = 200
+
+        /** For memories created in the admin UI without any keys. */
+        private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight
+    }
+
+    private fun getEmbeddingModel(): EmbeddingModel =
+        embeddingModelOrmService.getOrCreate(EMBEDDING_MODEL, "openai", EMBEDDING_DIMENSIONS)
 
     /**
      * Creates embeddings for the given texts without persisting any keys in the database.
@@ -31,56 +53,115 @@ class MemoryService(
      */
     suspend fun createEmbeddings(texts: List<String>): List<FloatArray> {
         if (texts.isEmpty()) return emptyList()
-        val modelName = "text-embedding-3-large"
-        val dimensionality = 2000
-        return openAiEmbeddingService.createEmbeddings(modelName, texts, dimensionality)
+        return openAiEmbeddingService.createEmbeddings(EMBEDDING_MODEL, texts, EMBEDDING_DIMENSIONS)
     }
 
-    @Transactional
+    /**
+     * Returns keys to link a memory to. If the embedding service is unavailable, they are still created and
+     * get their embeddings later from [MemoryEmbeddingBackfill].
+     */
     suspend fun getOrCreateKeys(texts: List<String>): List<MemoryKey> {
-        if (texts.isEmpty()) {
-            return emptyList()
+        return try {
+            getOrCreateEmbeddedKeys(texts)
+        } catch (e: Exception) {
+            log.warn("Failed to embed memory keys, storing them without embeddings", e)
+            texts.distinct().map { orm.saveMemoryKey(it, embedding = null, embeddingModelId = null) }
         }
-        val modelName = "text-embedding-3-large"
-        val dimensionality = 2000
-        val model = embeddingModelOrmService.getOrCreate(modelName, "openai", dimensionality)
-        val existingKeys = texts.associateWith { orm.getMemoryKeyByText(it) }.toMutableMap()
-        val missingTexts = texts.filter { existingKeys[it] == null }
-        val newKeys = openAiEmbeddingService.createEmbeddings(modelName, missingTexts, dimensionality)
-        missingTexts.forEachIndexed { index, memoryKey ->
-            val embedding = newKeys[index]
-            val key = orm.getOrCreateMemoryKey(memoryKey, embedding, model.id)
-            existingKeys[memoryKey] = key
+    }
+
+    /**
+     * Query terms are stored as keys too, without links, to not compute the embedding of the same term again.
+     */
+    private suspend fun getOrCreateEmbeddedKeys(texts: List<String>): List<MemoryKey> {
+        val existing = texts.distinct().associateWith { orm.getMemoryKeyByText(it) }
+        val embedded = embedKeyTexts(existing.filterValues { it?.embedding == null }.keys.toList())
+        return existing.map { (text, key) -> embedded[text] ?: key!! }
+    }
+
+    private suspend fun embedKeyTexts(texts: List<String>): Map<String, MemoryKey> {
+        if (texts.isEmpty()) return emptyMap()
+        val embeddings = createEmbeddings(texts)
+        val model = getEmbeddingModel()
+        return texts.zip(embeddings).associate { (text, embedding) ->
+            text to orm.saveMemoryKey(text, embedding, model.id)
         }
-        if (existingKeys.values.any { it == null }) {
-            error("Couldn't create some of the memory keys")
-        }
-        return texts.map { existingKeys[it]!! }
+    }
+
+    suspend fun embedKeys(keys: List<MemoryKey>) {
+        embedKeyTexts(keys.map { it.keyText })
     }
 
     suspend fun getOrCreatePoint(text: String): MemoryPoint {
-        return orm.getOrCreateMemoryPoint(text)
+        val point = orm.getOrCreateMemoryPoint(text)
+        try {
+            embedPoints(listOf(point))
+        } catch (e: Exception) {
+            // Picked up later by MemoryEmbeddingBackfill
+            log.warn("Failed to embed the text of memory {}", point.id, e)
+        }
+        return point
+    }
+
+    /**
+     * Makes the given points searchable by their text.
+     */
+    suspend fun embedPoints(points: List<MemoryPoint>) {
+        val embeddings = createEmbeddings(points.map { it.value.take(MAX_EMBEDDED_TEXT_LENGTH) })
+        val model = getEmbeddingModel()
+        points.zip(embeddings).forEach { (point, embedding) ->
+            orm.saveMemoryPointEmbedding(point, model.id, embedding)
+        }
     }
 
     @Transactional
-    fun remember(keys: List<MemoryKey>, point: MemoryPoint, timestamp: ZonedDateTime) {
+    fun remember(
+        keys: List<MemoryKey>,
+        point: MemoryPoint,
+        timestamp: ZonedDateTime,
+        importance: MemoryImportance = MemoryImportance.NORMAL,
+    ) {
         keys.forEach { key ->
             orm.upsertMemoryLink(
                 memoryKeyId = key.id,
                 memoryPointId = point.id,
-                weight = reinforcementFactor,
+                weight = importance.weight,
                 timestamp = timestamp
             )
         }
     }
 
-    @Transactional(readOnly = true)
-    fun retrieve(keys: List<MemoryKey>, limit: Int): List<ScoredMemoryPoint> {
-        return retrieveByEmbeddings(keys.distinctBy { it.id }.map { it.embedding }, limit)
+    /**
+     * @property literal true if the embedding service was unavailable and memories were matched literally
+     */
+    data class SearchResult(val memories: List<ScoredMemoryPoint>, val literal: Boolean)
+
+    suspend fun search(terms: List<String>, limit: Int): SearchResult {
+        val keys = try {
+            getOrCreateEmbeddedKeys(terms)
+        } catch (e: Exception) {
+            log.warn("Failed to embed the query, falling back to literal search", e)
+            return SearchResult(searchLiterally(terms, limit), literal = true)
+        }
+        return SearchResult(retrieveByEmbeddings(keys.map { it.embedding!! }, limit), literal = false)
+    }
+
+    /**
+     * Finds memories that contain the terms as they are written. The ones with more terms come first, then newer ones.
+     */
+    private fun searchLiterally(terms: List<String>, limit: Int): List<ScoredMemoryPoint> {
+        val matchedTerms = terms.distinct()
+            .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
+            .groupingBy { it }
+            .eachCount()
+        return orm.getMemoryPointsByIds(matchedTerms.keys)
+            .map { ScoredMemoryPoint(it, matchedTerms.getValue(it.id).toDouble()) }
+            .sortedWith(compareByDescending<ScoredMemoryPoint> { it.score }.thenByDescending { it.point.createdAt })
+            .take(limit)
     }
 
     /**
      * Retrieves memory points by raw embeddings without persisting any keys.
+     * The result is a mix of the best matches by keys and by text, see [MemoryScoring].
      */
     @Transactional(readOnly = true)
     fun retrieveByEmbeddings(embeddings: List<FloatArray>, limit: Int): List<ScoredMemoryPoint> {
@@ -88,17 +169,33 @@ class MemoryService(
         val expandedLimit = ceil(limit * maxWeight).toInt()
 
         val candidateKeys = embeddings
-            .flatMap { orm.findNearestMemoryKeys(it, expandedLimit) }
+            .flatMap { orm.findNearestLinkedMemoryKeys(it, expandedLimit) }
             .distinctBy { it.id }
-        if (candidateKeys.isEmpty()) return emptyList()
+        val keyLinks = orm.getMemoryLinksByMemoryKeys(candidateKeys.map { it.id })
+        val rarities = MemoryScoring.rarities(embeddings, candidateKeys, keyLinks, orm.countMemoryPoints())
+        val scoresByKeys = MemoryScoring.scoreByKeys(embeddings, rarities, candidateKeys, keyLinks)
 
-        val links = orm.getMemoryLinksByMemoryKeys(candidateKeys.map { it.id })
-        val scores = MemoryScoring.score(embeddings, candidateKeys, links, orm.countMemoryPoints())
-        // Points that share a key often tie, so recency decides instead of the order of rows in the database.
-        return orm.getMemoryPointsByIds(scores.keys)
-            .map { ScoredMemoryPoint(it, scores.getValue(it.id)) }
-            .sortedWith(compareByDescending<ScoredMemoryPoint> { it.score }.thenByDescending { it.point.createdAt })
-            .take(limit)
+        val textMatches = embeddings.map { orm.findNearestMemoryPoints(it, expandedLimit) }
+        val scoresByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
+
+        val points = orm.getMemoryPointsByIds(scoresByKeys.keys + scoresByText.keys).associateBy { it.id }
+        fun rank(scores: Map<java.util.UUID, Double>) = scores.keys
+            .mapNotNull(points::get)
+            // Points that share a key often tie, so recency decides instead of the order of rows in the database.
+            .sortedWith(compareByDescending<MemoryPoint> { scores[it.id] }.thenByDescending { it.createdAt })
+
+        return MemoryScoring.merge(rank(scoresByKeys), rank(scoresByText), limit).map {
+            ScoredMemoryPoint(it, max(scoresByKeys[it.id] ?: 0.0, scoresByText[it.id] ?: 0.0))
+        }
+    }
+
+    /** Weight is stored per link, and a text match has no link, so the strongest one of the point is used. */
+    private fun getPointWeights(matches: List<List<MemoryPointMatch>>): Map<java.util.UUID, Double> {
+        val pointIds = matches.flatten().map { it.pointId }.toSet()
+        val weights = orm.getMemoryLinksByMemoryPoints(pointIds)
+            .groupBy({ it.memoryPointId }, { it.weight })
+            .mapValues { it.value.max() }
+        return pointIds.associateWith { weights[it] ?: NO_LINKS_WEIGHT }
     }
 
     /**

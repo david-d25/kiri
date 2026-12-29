@@ -13,6 +13,7 @@ import java.util.*
 @Repository
 interface MemoryLinkRepository : JpaRepository<MemoryLinkEntity, MemoryLinkEntityId> {
     fun findByMemoryPointId(memoryPointId: UUID): List<MemoryLinkEntity>
+    fun findByMemoryPointIdIn(pointIds: Collection<UUID>): List<MemoryLinkEntity>
     fun findByMemoryKeyId(memoryKeyId: UUID): List<MemoryLinkEntity>
     fun findByMemoryKeyIdIn(keyIds: Collection<UUID>): List<MemoryLinkEntity>
     fun deleteByMemoryKeyIdAndMemoryPointId(memoryKeyId: UUID, memoryPointId: UUID)

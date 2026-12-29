@@ -27,6 +27,11 @@
   font-weight: 600;
 }
 
+.pending {
+  margin-left: 6px;
+  color: var(--warning);
+}
+
 .toolbar {
   display: flex;
   flex-direction: row;

@@ -1,6 +1,5 @@
 package space.davids_digital.kiri.orm.service
 
-import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -11,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException
 import space.davids_digital.kiri.model.MemoryKey
 import space.davids_digital.kiri.model.MemoryLink
 import space.davids_digital.kiri.model.MemoryPoint
+import space.davids_digital.kiri.model.MemoryPointMatch
 import space.davids_digital.kiri.orm.entity.MemoryKeyEntity
 import space.davids_digital.kiri.orm.entity.MemoryLinkEntity
 import space.davids_digital.kiri.orm.entity.MemoryPointEntity
@@ -21,6 +21,7 @@ import space.davids_digital.kiri.orm.mapper.MemoryPointEntityMapper
 import space.davids_digital.kiri.orm.repository.EmbeddingModelRepository
 import space.davids_digital.kiri.orm.repository.MemoryKeyRepository
 import space.davids_digital.kiri.orm.repository.MemoryLinkRepository
+import space.davids_digital.kiri.orm.repository.MemoryPointEmbeddingRepository
 import space.davids_digital.kiri.orm.repository.MemoryPointRepository
 import java.time.ZonedDateTime
 import java.util.*
@@ -29,6 +30,7 @@ import java.util.*
 class MemoryOrmService(
     private val memoryKeyRepository: MemoryKeyRepository,
     private val memoryPointRepository: MemoryPointRepository,
+    private val memoryPointEmbeddingRepository: MemoryPointEmbeddingRepository,
     private val memoryLinkRepository: MemoryLinkRepository,
     private val embeddingModelRepository: EmbeddingModelRepository,
     private val memoryKeyMapper: MemoryKeyEntityMapper,
@@ -71,27 +73,30 @@ class MemoryOrmService(
         return memoryPointMapper.toModel(entity)!!
     }
 
+    /**
+     * Creates a key or fills in the embedding of the existing one if it has none.
+     *
+     * @param embedding null if it can't be computed now. The key is not searchable by meaning until it is set.
+     */
     @Transactional
-    fun getOrCreateMemoryKey(keyText: String, embedding: FloatArray, embeddingModelId: Long): MemoryKey {
-        memoryKeyRepository.findByKeyText(keyText)?.let {
-            return memoryKeyMapper.toModel(it)!!
-        }
-
-        return try {
-            val saved = memoryKeyRepository.save(
-                MemoryKeyEntity().also {
-                    it.keyText = keyText
-                    it.embedding = embedding
-                    it.embeddingModel = embeddingModelRepository.getReferenceById(embeddingModelId)
-                }
-            )
-            memoryKeyMapper.toModel(saved)!!
-        } catch (e: DataIntegrityViolationException) {
-            memoryKeyRepository.findByKeyText(keyText)?.let {
-                memoryKeyMapper.toModel(it)!!
-            } ?: throw IllegalStateException("Race condition during memory key creation", e)
-        }
+    fun saveMemoryKey(keyText: String, embedding: FloatArray?, embeddingModelId: Long?): MemoryKey {
+        val saved = memoryKeyRepository.save(
+            MemoryKeyEntity().also {
+                it.keyText = keyText
+                it.embedding = embedding
+                it.embeddingModel = embeddingModelId?.let(embeddingModelRepository::getReferenceById)
+            }
+        )
+        return memoryKeyMapper.toModel(saved)!!
     }
+
+    @Transactional(readOnly = true)
+    fun findMemoryKeysWithoutEmbedding(limit: Int): List<MemoryKey> =
+        memoryKeyRepository.findWithoutEmbedding(limit).map { memoryKeyMapper.toModel(it)!! }
+
+    @Transactional(readOnly = true)
+    fun findMemoryPointIdsByTextOrKeyContaining(text: String, limit: Int): List<UUID> =
+        memoryPointRepository.findIdsByTextOrKeyContaining(text, limit)
 
     @Transactional
     fun getMemoryKeyByText(keyText: String): MemoryKey? {
@@ -99,9 +104,25 @@ class MemoryOrmService(
     }
 
     @Transactional(readOnly = true)
-    fun findNearestMemoryKeys(embedding: FloatArray, limit: Int): List<MemoryKey> {
-        return memoryKeyRepository.findNearest(embedding, limit).map { memoryKeyMapper.toModel(it)!! }
+    fun findNearestLinkedMemoryKeys(embedding: FloatArray, limit: Int): List<MemoryKey> {
+        return memoryKeyRepository.findNearestLinked(embedding, limit).map { memoryKeyMapper.toModel(it)!! }
     }
+
+    @Transactional(readOnly = true)
+    fun findNearestMemoryPoints(embedding: FloatArray, limit: Int): List<MemoryPointMatch> =
+        memoryPointEmbeddingRepository.findNearest(embedding, limit)
+
+    @Transactional(readOnly = true)
+    fun findMemoryPointsWithoutEmbedding(limit: Int): List<MemoryPoint> =
+        memoryPointEmbeddingRepository.findWithoutEmbedding(limit)
+
+    @Transactional
+    fun saveMemoryPointEmbedding(point: MemoryPoint, embeddingModelId: Long, embedding: FloatArray) =
+        memoryPointEmbeddingRepository.save(point, embeddingModelId, embedding)
+
+    @Transactional(readOnly = true)
+    fun getMemoryLinksByMemoryPoints(pointIds: Collection<UUID>): List<MemoryLink> =
+        memoryLinkRepository.findByMemoryPointIdIn(pointIds).map { memoryLinkMapper.toModel(it)!! }
 
     @Transactional(readOnly = true)
     fun getMemoryLinksByMemoryPoint(memoryPointId: UUID): List<MemoryLink> =
@@ -189,7 +210,9 @@ class MemoryOrmService(
     fun updateMemoryPointValue(id: UUID, value: String): MemoryPoint {
         val entity = memoryPointRepository.findById(id).orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Memory point not found: $id") }
         entity.value = value
-        return memoryPointMapper.toModel(memoryPointRepository.save(entity))!!
+        val updated = memoryPointRepository.save(entity)
+        memoryPointEmbeddingRepository.clear(id) // It describes the old text
+        return memoryPointMapper.toModel(updated)!!
     }
 
     @Transactional(readOnly = true)
@@ -200,6 +223,12 @@ class MemoryOrmService(
 
     @Transactional(readOnly = true)
     fun countMemoryLinks(): Long = memoryLinkRepository.count()
+
+    @Transactional(readOnly = true)
+    fun countMemoryPointsWithoutEmbedding(): Long = memoryPointEmbeddingRepository.countWithoutEmbedding()
+
+    @Transactional(readOnly = true)
+    fun countMemoryKeysWithoutEmbedding(): Long = memoryKeyRepository.countWithoutEmbedding()
 
     @Transactional(readOnly = true)
     fun countLinksByMemoryPoints(pointIds: Collection<UUID>): Map<UUID, Int> {

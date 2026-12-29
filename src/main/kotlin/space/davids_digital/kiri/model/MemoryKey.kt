@@ -2,11 +2,15 @@ package space.davids_digital.kiri.model
 
 import java.util.UUID
 
+/**
+ * [embedding] and [embeddingModel] are null until the key is embedded, see
+ * [space.davids_digital.kiri.service.MemoryEmbeddingBackfill].
+ */
 data class MemoryKey(
     val id: UUID,
     val keyText: String,
-    val embeddingModel: EmbeddingModel,
-    val embedding: FloatArray,
+    val embeddingModel: EmbeddingModel?,
+    val embedding: FloatArray?,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

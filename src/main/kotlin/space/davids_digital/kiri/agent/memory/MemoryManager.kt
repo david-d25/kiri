@@ -1,10 +1,12 @@
 package space.davids_digital.kiri.agent.memory
 
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import space.davids_digital.kiri.agent.tool.AgentToolMethod
 import space.davids_digital.kiri.agent.tool.AgentToolNamespace
 import space.davids_digital.kiri.agent.tool.AgentToolParameter
 import space.davids_digital.kiri.agent.tool.AgentToolProvider
+import space.davids_digital.kiri.model.MemoryImportance
 import space.davids_digital.kiri.service.MemoryService
 import java.time.Duration
 import java.time.ZoneOffset
@@ -20,19 +22,28 @@ import java.time.format.DateTimeFormatter
 class MemoryManager(
     private val memoryService: MemoryService,
 ) : AgentToolProvider {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     override fun getAvailableAgentToolMethods() = listOf(::memorize, ::query, ::forget)
 
     @AgentToolMethod(description = "Remember something to general purpose memory")
     suspend fun memorize(
         @AgentToolParameter(
             name = "keys",
-            description = "Keys to associate with memory (AND semantic): " +
-                    "names, dates, terms, locations, conditions, current date, etc. Longer is better."
+            description = "Specific terms to find the memory by, each one on its own: a name, a link or handle, a topic"
         )
         keyStrings: List<String>,
 
-        @AgentToolParameter(description = "Text to remember")
-        value: String
+        @AgentToolParameter(
+            description = "One self-contained fact in 1-2 sentences, searchable as well. " +
+                    "Leave out details that can be looked up where they came from"
+        )
+        value: String,
+
+        @AgentToolParameter(
+            description = "HIGH: will matter in years. NORMAL: will matter in a month. LOW: might be useful someday"
+        )
+        importance: MemoryImportance,
     ): String {
         if (keyStrings.isEmpty()) {
             return "No keys provided"
@@ -42,7 +53,8 @@ class MemoryManager(
         }
         val keys = memoryService.getOrCreateKeys(keyStrings.filter { it.isNotBlank() })
         val point = memoryService.getOrCreatePoint(value)
-        memoryService.remember(keys, point, ZonedDateTime.now())
+        memoryService.remember(keys, point, ZonedDateTime.now(), importance)
+        log.info("Agent stored a memory, importance: {}", importance)
         return "ok"
     }
 
@@ -50,25 +62,23 @@ class MemoryManager(
     suspend fun query(
         @AgentToolParameter(
             name = "keys",
-            description = "Keys with AND semantic. Provide minimal set of keys needed for better results"
+            description = "What to look for, 1-3 specific terms. Memories matching more of them come first"
         )
         keyStrings: List<String>,
     ): String {
-        val keys = memoryService.getOrCreateKeys(keyStrings)
-        val memories = memoryService.retrieve(keys, 6)
+        val (memories, literal) = memoryService.search(keyStrings.filter { it.isNotBlank() }, 6)
+        val note = if (literal) "Search by meaning is unavailable now, only literal matches are shown. " else ""
         if (memories.isEmpty()) {
-            return "No memories found for the provided keys."
+            return note + "No memories found for the provided keys."
         }
         val shortIds = memoryService.resolveShortIds(memories.map { it.point.id })
         val now = ZonedDateTime.now()
         return buildString {
-            appendLine("Most relevant memories (top to bottom):")
+            appendLine(note + "Most relevant memories:")
             memories.forEach { memory ->
                 appendLine()
                 append("[id=")
                 append(shortIds[memory.point.id] ?: memory.point.id.toString().replace("-", ""))
-                append(", relevance=")
-                append(String.format("%.2f", memory.score))
                 append(", created=")
                 append(formatCreatedAt(memory.point.createdAt, now))
                 appendLine("]")

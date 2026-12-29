@@ -21,7 +21,9 @@ class MemoryController(
         return MemoryStatsDto(
             totalPoints = memoryOrmService.countMemoryPoints(),
             totalKeys = memoryOrmService.countMemoryKeys(),
-            totalLinks = memoryOrmService.countMemoryLinks()
+            totalLinks = memoryOrmService.countMemoryLinks(),
+            pendingPoints = memoryOrmService.countMemoryPointsWithoutEmbedding(),
+            pendingKeys = memoryOrmService.countMemoryKeysWithoutEmbedding(),
         )
     }
 
@@ -119,7 +121,7 @@ class MemoryController(
                 MemoryKeyDto(
                     id = key.id,
                     keyText = key.keyText,
-                    embeddingModel = "${key.embeddingModel.vendor}/${key.embeddingModel.name}",
+                    embeddingModel = key.embeddingModel?.let { "${it.vendor}/${it.name}" },
                     linkedPointsCount = linksCounts[key.id] ?: 0
                 )
             },
