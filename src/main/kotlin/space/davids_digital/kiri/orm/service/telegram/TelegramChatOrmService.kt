@@ -98,7 +98,7 @@ class TelegramChatOrmService(
     @Transactional
     fun save(chat: TelegramChat): TelegramChat {
         // The cascade only inserts the message row; its media (video, sticker, ...) must exist first.
-        chat.pinnedMessage?.let(messageOrm::save)
+        chat.pinnedMessage?.let(messageOrm::saveReferenced)
         val chatEntity = mapper.toEntity(chat)!!
         val metadataEntity = metadataMapper.toEntity(chat.metadata, chat.id)!!
         val savedChatEntity = repo.save(chatEntity)

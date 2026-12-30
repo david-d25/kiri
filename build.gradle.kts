@@ -5,7 +5,7 @@ import org.gradle.kotlin.dsl.named
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 allprojects {
-    version = "1.34.0"
+    version = "1.34.1"
 }
 
 plugins {
