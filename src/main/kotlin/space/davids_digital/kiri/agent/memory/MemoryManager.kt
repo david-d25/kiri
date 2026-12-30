@@ -67,8 +67,9 @@ class MemoryManager(
         keyStrings: List<String>,
 
         @AgentToolParameter(
-            description = "Memories with similar keys come last. To collect a list, repeat the query and put here " +
-                    "the names and topics you have already found"
+            description = "What you don't want to see: memories about these are ranked last. To find the rest of a " +
+                    "list, keep the same `keys` and put what you have already found here. " +
+                    "Example: keys [\"book club\"], negativeKeys [\"Eva\", \"Anna\"] finds other members"
         )
         negativeKeys: List<String> = emptyList(),
     ): String {
