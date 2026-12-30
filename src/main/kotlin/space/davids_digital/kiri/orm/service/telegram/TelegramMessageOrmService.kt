@@ -39,7 +39,7 @@ class TelegramMessageOrmService(
 ) {
     @Transactional
     fun save(message: TelegramMessage): TelegramMessage {
-        message.replyToMessage?.let(::save)
+        message.replyToMessage?.let(::saveReferenced)
         message.replyToStory?.let(storyOrm::save)
         message.viaBot?.let(userOrm::save)
         message.animation?.let(animationOrm::save)
@@ -55,7 +55,7 @@ class TelegramMessageOrmService(
         message.poll?.let(pollOrm::save)
         message.pinnedMessage?.let {
             when (it) {
-                is TelegramMessage -> save(it)
+                is TelegramMessage -> saveReferenced(it)
                 is TelegramInaccessibleMessage -> inaccessibleMessagesRepository.save(mapper.toEntity(it)!!)
             }
         }
@@ -64,6 +64,16 @@ class TelegramMessageOrmService(
         message.giveawayWinners?.let(giveawayWinnersOrm::save)
         message.giveawayCompleted?.let(giveawayCompleted::save)
         return mapper.toModel(repo.save(mapper.toEntity(message)!!))!!
+    }
+
+    /**
+     * Saves a message that came as a part of another one or of a chat. Telegram knows nothing about [TelegramMessage.seen], so keep
+     * the stored value, otherwise replying to an old message or pinning it makes it unread again.
+     */
+    @Transactional
+    fun saveReferenced(message: TelegramMessage): TelegramMessage {
+        val stored = repo.findById(TelegramMessageEntityId(message.chatId, message.messageId)).getOrNull()
+        return save(message.copy(seen = stored?.seen ?: message.seen))
     }
 
     @Transactional(readOnly = true)

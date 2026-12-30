@@ -252,8 +252,8 @@ class TelegramMessageEntity {
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumns(
-        JoinColumn(name = "pinned_message_chat_id", referencedColumnName = "chat_id", insertable = false, updatable = false),
-        JoinColumn(name = "pinned_message_message_id", referencedColumnName = "message_id", insertable = false, updatable = false)
+        JoinColumn(name = "pinned_inaccessible_message_chat_id", referencedColumnName = "chat_id"),
+        JoinColumn(name = "pinned_inaccessible_message_message_id", referencedColumnName = "message_id")
     )
     var pinnedInaccessibleMessage: TelegramInaccessibleMessageEntity? = null
 
