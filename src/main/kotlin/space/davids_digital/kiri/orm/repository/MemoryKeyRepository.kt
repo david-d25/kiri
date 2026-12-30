@@ -150,6 +150,26 @@ class MemoryKeyRepository(
         }
     }
 
+    /**
+     * Compares [embedding] with all keys of the given memories.
+     *
+     * @return similarity of the closest key by memory point id
+     */
+    fun findSimilaritiesByPoints(embedding: FloatArray, pointIds: Collection<UUID>): Map<UUID, Double> {
+        if (pointIds.isEmpty()) return emptyMap()
+        val sql = """
+            select l.memory_point_id, 1 - min(k.embedding <=> :embedding) as similarity
+            from main.memory_links l
+            join main.memory_keys k on k.id = l.memory_key_id
+            where l.memory_point_id in (:pointIds) and k.embedding is not null
+            group by l.memory_point_id
+        """.trimIndent()
+        val params = mapOf("embedding" to PgVectors.toPgObject(embedding), "pointIds" to pointIds)
+        return jdbcTemplate.query(sql, params) { rs, _ ->
+            rs.getObject("memory_point_id", UUID::class.java) to rs.getDouble("similarity")
+        }.toMap()
+    }
+
     fun findWithoutEmbedding(limit: Int): List<MemoryKeyEntity> {
         val sql = """
             select id, key_text, embedding_model_id, embedding

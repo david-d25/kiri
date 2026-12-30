@@ -40,6 +40,12 @@ class MemoryService(
         /** Candidates per term, has to be enough to notice memories that contain several terms. */
         private const val LITERAL_SEARCH_SIZE = 200
 
+        /**
+         * Candidates per term when there are negative keys: the nearest ones may all match them.
+         * The vector index doesn't return more, see `hnsw.ef_search` in MemoryKeyRepository.
+         */
+        private const val MAX_CANDIDATES = 200
+
         /** For memories created in the admin UI without any keys. */
         private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight
     }
@@ -135,22 +141,38 @@ class MemoryService(
      */
     data class SearchResult(val memories: List<ScoredMemoryPoint>, val literal: Boolean)
 
-    suspend fun search(terms: List<String>, limit: Int): SearchResult {
-        val keys = try {
-            getOrCreateEmbeddedKeys(terms)
+    /**
+     * @param negativeKeys the closer a memory's own key is to one of them, the lower the memory is ranked
+     */
+    suspend fun search(terms: List<String>, limit: Int, negativeKeys: List<String> = emptyList()): SearchResult {
+        val embeddings = try {
+            getOrCreateEmbeddedKeys(terms + negativeKeys).associate { it.keyText to it.embedding!! }
         } catch (e: Exception) {
             log.warn("Failed to embed the query, falling back to literal search", e)
-            return SearchResult(searchLiterally(terms, limit), literal = true)
+            return SearchResult(searchLiterally(terms, limit, negativeKeys), literal = true)
         }
-        return SearchResult(retrieveByEmbeddings(keys.map { it.embedding!! }, limit), literal = false)
+        val memories = retrieveByEmbeddings(
+            embeddings = terms.distinct().map(embeddings::getValue),
+            limit = limit,
+            negativeEmbeddings = negativeKeys.distinct().map(embeddings::getValue),
+        )
+        return SearchResult(memories, literal = false)
     }
 
     /**
      * Finds memories that contain the terms as they are written. The ones with more terms come first, then newer ones.
      */
-    private fun searchLiterally(terms: List<String>, limit: Int): List<ScoredMemoryPoint> {
+    private fun searchLiterally(
+        terms: List<String>,
+        limit: Int,
+        negativeKeys: List<String>,
+    ): List<ScoredMemoryPoint> {
+        val negativeIds = negativeKeys
+            .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
+            .toSet()
         val matchedTerms = terms.distinct()
             .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
+            .filter { it !in negativeIds }
             .groupingBy { it }
             .eachCount()
         return orm.getMemoryPointsByIds(matchedTerms.keys)
@@ -162,21 +184,32 @@ class MemoryService(
     /**
      * Retrieves memory points by raw embeddings without persisting any keys.
      * The result is a mix of the best matches by keys and by text, see [MemoryScoring].
+     *
+     * @param negativeEmbeddings embeddings of negative keys, see [search]
      */
     @Transactional(readOnly = true)
-    fun retrieveByEmbeddings(embeddings: List<FloatArray>, limit: Int): List<ScoredMemoryPoint> {
+    fun retrieveByEmbeddings(
+        embeddings: List<FloatArray>,
+        limit: Int,
+        negativeEmbeddings: List<FloatArray> = emptyList(),
+    ): List<ScoredMemoryPoint> {
         // To avoid missing high-weight links that are slightly more distant.
-        val expandedLimit = ceil(limit * maxWeight).toInt()
+        val expandedLimit =
+            if (negativeEmbeddings.isEmpty()) ceil(limit * maxWeight).toInt() else max(limit, MAX_CANDIDATES)
 
         val candidateKeys = embeddings
             .flatMap { orm.findNearestLinkedMemoryKeys(it, expandedLimit) }
             .distinctBy { it.id }
         val keyLinks = orm.getMemoryLinksByMemoryKeys(candidateKeys.map { it.id })
         val rarities = MemoryScoring.rarities(embeddings, candidateKeys, keyLinks, orm.countMemoryPoints())
-        val scoresByKeys = MemoryScoring.scoreByKeys(embeddings, rarities, candidateKeys, keyLinks)
+        val allByKeys = MemoryScoring.scoreByKeys(embeddings, rarities, candidateKeys, keyLinks)
 
         val textMatches = embeddings.map { orm.findNearestMemoryPoints(it, expandedLimit) }
-        val scoresByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
+        val allByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
+
+        val negativeSimilarities = getNegativeSimilarities(negativeEmbeddings, allByKeys.keys + allByText.keys)
+        val scoresByKeys = MemoryScoring.demote(allByKeys, negativeSimilarities)
+        val scoresByText = MemoryScoring.demote(allByText, negativeSimilarities)
 
         val points = orm.getMemoryPointsByIds(scoresByKeys.keys + scoresByText.keys).associateBy { it.id }
         fun rank(scores: Map<java.util.UUID, Double>) = scores.keys
@@ -188,6 +221,14 @@ class MemoryService(
             ScoredMemoryPoint(it, max(scoresByKeys[it.id] ?: 0.0, scoresByText[it.id] ?: 0.0))
         }
     }
+
+    private fun getNegativeSimilarities(
+        negativeEmbeddings: List<FloatArray>,
+        pointIds: Set<java.util.UUID>,
+    ): Map<java.util.UUID, Double> = negativeEmbeddings
+        .flatMap { orm.findKeySimilaritiesByMemoryPoints(it, pointIds).entries }
+        .groupBy({ it.key }, { it.value })
+        .mapValues { it.value.max() }
 
     /** Weight is stored per link, and a text match has no link, so the strongest one of the point is used. */
     private fun getPointWeights(matches: List<List<MemoryPointMatch>>): Map<java.util.UUID, Double> {
@@ -224,7 +265,8 @@ class MemoryService(
     @Transactional(readOnly = true)
     fun resolveMemoryPointIdFromHex(hex: String): List<java.util.UUID> {
         val normalized = hex.replace("-", "").lowercase()
-        if (normalized.isEmpty()) return emptyList()
+        // Anything else could be a wildcard for the search by prefix
+        if (normalized.isEmpty() || normalized.any { it !in '0'..'9' && it !in 'a'..'f' }) return emptyList()
         if (normalized.length == 32) {
             val full = buildString {
                 append(normalized, 0, 8); append('-')

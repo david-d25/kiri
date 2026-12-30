@@ -65,8 +65,19 @@ class MemoryManager(
             description = "What to look for, 1-3 specific terms. Memories matching more of them come first"
         )
         keyStrings: List<String>,
+
+        @AgentToolParameter(
+            description = "What you don't want to see: memories about these are ranked last. To find the rest of a " +
+                    "list, keep the same `keys` and put what you have already found here. " +
+                    "Example: keys [\"book club\"], negativeKeys [\"Eva\", \"Anna\"] finds other members"
+        )
+        negativeKeys: List<String> = emptyList(),
     ): String {
-        val (memories, literal) = memoryService.search(keyStrings.filter { it.isNotBlank() }, 6)
+        val (memories, literal) = memoryService.search(
+            terms = keyStrings.filter { it.isNotBlank() },
+            limit = 6,
+            negativeKeys = negativeKeys.filter { it.isNotBlank() },
+        )
         val note = if (literal) "Search by meaning is unavailable now, only literal matches are shown. " else ""
         if (memories.isEmpty()) {
             return note + "No memories found for the provided keys."

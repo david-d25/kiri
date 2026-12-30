@@ -30,6 +30,15 @@ class MemoryScoringTest {
         link(date, dateOnly),
     ) + List(50) { link(date, UUID.randomUUID()) }
 
+    @Test
+    fun `the closer a point is to a negative key, the lower its score`() {
+        val scores = MemoryScoring.demote(
+            scores = mapOf(catOnly to 2.0, dateOnly to 2.0, catAndDate to 2.0),
+            negativeSimilarities = mapOf(catOnly to 1.0, dateOnly to 0.25),
+        )
+        assertEquals(mapOf(catOnly to 0.0, dateOnly to 1.5, catAndDate to 2.0), scores)
+    }
+
     @Nested
     inner class ByKeys {
         @Test

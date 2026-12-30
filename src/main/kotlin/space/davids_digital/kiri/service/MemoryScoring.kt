@@ -81,6 +81,17 @@ object MemoryScoring {
     })
 
     /**
+     * Lowers scores of points that match negative keys: the closer the match, the stronger. An exact match leaves
+     * nothing of the score.
+     *
+     * @param negativeSimilarities similarity of the point to the closest negative key by memory point id
+     */
+    fun demote(scores: Map<UUID, Double>, negativeSimilarities: Map<UUID, Double>): Map<UUID, Double> =
+        scores.mapValues { (pointId, score) ->
+            score * (1 - (negativeSimilarities[pointId] ?: 0.0).coerceIn(0.0, 1.0))
+        }
+
+    /**
      * Takes items from both rankings in turn, starting with [first], until there are [limit] distinct ones.
      * When one ranking runs out, the rest comes from the other.
      */

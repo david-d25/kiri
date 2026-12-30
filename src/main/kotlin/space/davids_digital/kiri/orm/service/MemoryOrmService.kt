@@ -109,6 +109,10 @@ class MemoryOrmService(
     }
 
     @Transactional(readOnly = true)
+    fun findKeySimilaritiesByMemoryPoints(embedding: FloatArray, pointIds: Collection<UUID>): Map<UUID, Double> =
+        memoryKeyRepository.findSimilaritiesByPoints(embedding, pointIds)
+
+    @Transactional(readOnly = true)
     fun findNearestMemoryPoints(embedding: FloatArray, limit: Int): List<MemoryPointMatch> =
         memoryPointEmbeddingRepository.findNearest(embedding, limit)
 
