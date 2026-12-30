@@ -46,6 +46,12 @@ class MemoryService(
          */
         private const val MAX_CANDIDATES = 200
 
+        /** A key with more links than that is too general to lead from one memory to another. */
+        private const val MAX_SPECIFIC_KEY_LINKS = 10
+
+        private const val ASSOCIATION_KEYS = 4
+        private const val RESULTS_PER_ASSOCIATION_KEY = 3
+
         /** For memories created in the admin UI without any keys. */
         private val NO_LINKS_WEIGHT = MemoryImportance.NORMAL.weight
     }
@@ -220,6 +226,29 @@ class MemoryService(
         return MemoryScoring.merge(rank(scoresByKeys), rank(scoresByText), limit).map {
             ScoredMemoryPoint(it, max(scoresByKeys[it.id] ?: 0.0, scoresByText[it.id] ?: 0.0))
         }
+    }
+
+    /**
+     * Makes one associative step: finds memories that match specific keys of the given ones.
+     */
+    @Transactional(readOnly = true)
+    fun findAssociated(points: List<MemoryPoint>, limit: Int): List<MemoryPoint> {
+        val pointIds = points.map { it.id }.toSet()
+        val keyIds = orm.getMemoryLinksByMemoryPoints(pointIds).map { it.memoryKeyId }.distinct()
+        val linkCounts = orm.getMemoryLinksByMemoryKeys(keyIds).groupingBy { it.memoryKeyId }.eachCount()
+        val specificKeyIds = linkCounts.entries
+            .filter { it.value <= MAX_SPECIFIC_KEY_LINKS }
+            // A key with a single link leads somewhere only if there is a similar key, so such keys go last
+            .sortedWith(compareBy({ it.value == 1 }, { it.value }))
+            .take(ASSOCIATION_KEYS)
+            .map { it.key }
+        return orm.getMemoryKeysByIds(specificKeyIds)
+            .mapNotNull { it.embedding }
+            .flatMap { retrieveByEmbeddings(listOf(it), RESULTS_PER_ASSOCIATION_KEY + 1) }
+            .map { it.point }
+            .filter { it.id !in pointIds }
+            .distinctBy { it.id }
+            .take(limit)
     }
 
     private fun getNegativeSimilarities(

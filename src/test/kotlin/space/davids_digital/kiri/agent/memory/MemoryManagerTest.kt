@@ -10,7 +10,7 @@ import space.davids_digital.kiri.service.MemoryService
 
 class MemoryManagerTest {
     private val memoryService = mock(MemoryService::class.java)
-    private val manager = MemoryManager(memoryService)
+    private val manager = MemoryManager(memoryService, MemoryRenderer(memoryService))
 
     @Test
     fun `agent has to choose the importance from a fixed list`() {
