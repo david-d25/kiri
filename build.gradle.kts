@@ -5,7 +5,7 @@ import org.gradle.kotlin.dsl.named
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 allprojects {
-    version = "1.34.0"
+    version = "1.35.0"
 }
 
 plugins {
@@ -47,7 +47,21 @@ tasks.withType<KotlinCompile>().configureEach {
 }
 
 tasks.named<Test>("test") {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags("eval")
+    }
+}
+
+// Checks the memory agent with real models, see README
+tasks.register<Test>("memoryAgentEval") {
+    val test = tasks.named<Test>("test").get()
+    testClassesDirs = test.testClassesDirs
+    classpath = test.classpath
+    useJUnitPlatform {
+        includeTags("eval")
+    }
+    testLogging.showStandardStreams = true
+    outputs.upToDateWhen { false }
 }
 
 // The Dockerfile copies the jar by a fixed name, and the plain (non-executable)

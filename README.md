@@ -77,6 +77,18 @@ compared both with the keys and with the text of the facts, and the best matches
 agent chooses for itself when to `memorize`, `query` and `forget`, and how important a fact is — nothing is
 written automatically. A query can also have negative keys, which helps to collect a list.
 
+The optional **memory agent** (off by default, *Agent → Memory agent* in the admin UI) does the recalling in the
+background. It reads the same frames as the main agent: a small model writes queries, the search finds candidates, and
+the model picks up to three memories, which appear in the main agent's context. The two agents share only the frame
+buffer. To check its prompts with real models on invented data, run:
+
+```bash
+ANTHROPIC_API_KEY=... OPENAI_API_KEY=... ./gradlew memoryAgentEval
+```
+
+The report is saved to `build/reports/memory-agent-eval.md`. `EVAL_MODEL` and `EVAL_RUNS` change the model and the
+number of runs per case.
+
 ## What's in the box
 
 **Agent apps**

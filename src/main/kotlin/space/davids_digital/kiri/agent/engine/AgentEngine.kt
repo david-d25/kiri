@@ -52,6 +52,7 @@ class AgentEngine(
     private val chatCompletionServiceRegistry: ChatCompletionServiceRegistry,
     private val lifecycleHookExecutor: EngineLifecycleHookExecutor,
     private val lifecycleHookProviders: List<LifecycleHookProvider>,
+    private val instructionsContributors: List<InstructionsContributor>,
     settings: SettingOrmService
 ) : AgentToolProvider {
     companion object {
@@ -150,6 +151,7 @@ class AgentEngine(
                 softStop()
                 return
             }
+            lifecycleHookExecutor.executeBeforeTick(getHookProviders(), frames)
             updateToolRegistry()
             val response = generateResponse(modelHandle, chatCompletionService)
             handleResponse(response)
@@ -228,7 +230,7 @@ class AgentEngine(
     private fun buildRequest(modelHandle: String, maxOutputTokensWithReasoning: Long) =
         chatCompletionRequest {
             this.modelHandle = modelHandle
-            this@chatCompletionRequest.instructions = this@AgentEngine.instructions
+            this@chatCompletionRequest.instructions = getFullInstructions()
             maxOutputTokens = maxOutputTokensWithReasoning
             temperature = 1.0
             tools {
@@ -261,6 +263,11 @@ class AgentEngine(
                 render(frames)
             }
         }
+
+    private fun getFullInstructions(): String {
+        val additions = instructionsContributors.mapNotNull { it.getAdditionalInstructions() }
+        return (listOf(instructions) + additions).joinToString("\n\n")
+    }
 
     private suspend fun handleResponse(response: ChatCompletionResponse) {
         for (item in response.content) {
@@ -500,9 +507,8 @@ class AgentEngine(
             sleepJob = null
         }
 
-        val hookProviders = listOf(this, appManager) +
-            appManager.getSubProviders() +
-            lifecycleHookProviders
-        lifecycleHookExecutor.executeOnWake(hookProviders, frames)
+        lifecycleHookExecutor.executeOnWake(getHookProviders(), frames)
     }
+
+    private fun getHookProviders() = listOf(this, appManager) + appManager.getSubProviders() + lifecycleHookProviders
 }

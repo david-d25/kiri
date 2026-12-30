@@ -73,6 +73,17 @@ class AnthropicChatCompletionServiceTest {
         assertEquals(null, effort(params))
     }
 
+    @Test
+    fun `Haiku 5_5 gets no temperature and thinks only when asked to`() {
+        val quick = buildParams("claude-haiku-5-5", false)
+        assertTrue(quick.temperature().isEmpty)
+        assertTrue(quick.thinking().get().isDisabled())
+
+        val thinking = buildParams("claude-haiku-5-5", true)
+        assertTrue(thinking.temperature().isEmpty)
+        assertTrue(thinking.thinking().get().isAdaptive())
+    }
+
     private fun effort(params: MessageCreateParams) =
         params.outputConfig().getOrNull()?.effort()?.getOrNull()
 

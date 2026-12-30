@@ -13,6 +13,7 @@ import ReasoningSettingsCollapsibleInput from "@/components/AgentSettings/common
 import Checkbox from "@/components/Checkbox/Checkbox";
 import InstructionsInput from "@/components/AgentSettings/common/InstructionsInput";
 import SettingToggle from "@/components/SettingToggle/SettingToggle";
+import MemoryAgentSettings from "@/components/MemoryAgentSettings/MemoryAgentSettings";
 
 
 export default function AgentSettings() {
@@ -26,6 +27,7 @@ export default function AgentSettings() {
                     <DiscussionChatSettings/>
                 </div>
             </Container>
+            <MemoryAgentSettings/>
         </div>
     );
 }

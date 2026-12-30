@@ -58,6 +58,7 @@ class MemoryKeyRepository(
     }
 
     fun findByIdIn(ids: Collection<UUID>): List<MemoryKeyEntity> {
+        if (ids.isEmpty()) return emptyList()
         val sql = """
             SELECT 
                 id, 

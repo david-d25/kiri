@@ -195,6 +195,7 @@ class AnthropicChatCompletionService(
             "claude-sonnet-4-20250514",
             "claude-3-7-sonnet-20250219",
             "claude-haiku-4-5-20251001",
+            "claude-haiku-5-5",
             "claude-opus-4-20250514",
             "claude-opus-4-1-20250805",
             "claude-opus-4-5-20251101",
@@ -275,7 +276,7 @@ class AnthropicChatCompletionService(
      * True for models that should use `thinking.type=adaptive` instead of the legacy
      * `thinking.type=enabled` with `budget_tokens`.
      *
-     * - On Claude Opus 4.7, 4.8 and 5.6 and Sonnet 5+, adaptive is the ONLY supported mode (enabled → 400).
+     * - On Claude Opus 4.7, 4.8 and 5.6, Sonnet 5+ and Haiku 5.5, adaptive is the ONLY supported mode (enabled → 400).
      * - On Claude Opus 4.6 and Sonnet 4.6, enabled is deprecated but still works;
      *   we migrate proactively per Anthropic's recommendation.
      * - Older models (Sonnet 4.5, Opus 4.5, Sonnet 3.5/3.7, …) do not support adaptive
@@ -291,14 +292,15 @@ class AnthropicChatCompletionService(
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-opus-5-6",
+            "claude-haiku-5-5",
         )
         return adaptiveCapable.any { modelId.startsWith(it) }
     }
 
     /**
      * True for models that reject any non-default sampling parameter, including `temperature`
-     * (returns 400) — the safe path is to omit `temperature` entirely. Currently Opus 4.7/4.8/5.6
-     * and Sonnet 5+ (prefix match); older models including Opus/Sonnet 4.6 still accept temperature.
+     * (returns 400) — the safe path is to omit `temperature` entirely. Currently Opus 4.7/4.8/5.6,
+     * Sonnet 5+ and Haiku 5.5 (prefix match); older models including Opus/Sonnet 4.6 still accept temperature.
      */
     private fun rejectsNonDefaultTemperature(modelId: String): Boolean {
         val rejectsTemperature = listOf(
@@ -306,6 +308,7 @@ class AnthropicChatCompletionService(
             "claude-opus-4-8",
             "claude-sonnet-5",
             "claude-opus-5-6",
+            "claude-haiku-5-5",
         )
         return rejectsTemperature.any { modelId.startsWith(it) }
     }
@@ -319,12 +322,12 @@ class AnthropicChatCompletionService(
     }
 
     /**
-     * True for models where adaptive thinking is ON by default (Sonnet 5, Sonnet 5.5). For these we
+     * True for models where adaptive thinking is ON by default (Sonnet 5, Sonnet 5.5, Haiku 5.5). For these we
      * must turn thinking off explicitly to honor `reasoning.enabled = false`; for off-by-default
      * adaptive models (Opus 4.7/4.8) omitting the thinking parameter is enough.
      */
     private fun thinkingOnByDefault(modelId: String): Boolean {
-        return modelId.startsWith("claude-sonnet-5")
+        return modelId.startsWith("claude-sonnet-5") || modelId.startsWith("claude-haiku-5-5")
     }
 
     /**
@@ -437,7 +440,7 @@ class AnthropicChatCompletionService(
                 }
             )
         } else if (thinkingOnByDefault(model)) {
-            // Sonnet 5/5.5 turn adaptive thinking on by default, so turn it off explicitly to honor
+            // Sonnet 5/5.5 and Haiku 5.5 turn adaptive thinking on by default, so turn it off explicitly to honor
             // reasoning.enabled = false (Opus 4.7/4.8 are off by default and need no such param).
             if (usesBetweenToolsToDisableThinking(model)) {
                 // No SDK type for it yet. Valid only at effort `high` or below — we never set effort,

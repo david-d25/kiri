@@ -8,19 +8,17 @@ import space.davids_digital.kiri.agent.tool.AgentToolParameter
 import space.davids_digital.kiri.agent.tool.AgentToolProvider
 import space.davids_digital.kiri.model.MemoryImportance
 import space.davids_digital.kiri.service.MemoryService
-import java.time.Duration
-import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 
 /**
  * Exposes the agent's long-term memory as tools: nothing is memorized automatically,
- * the agent decides for itself what to store, recall and drop.
+ * the agent decides for itself what to store and drop.
  */
 @Component
 @AgentToolNamespace("memory")
 class MemoryManager(
     private val memoryService: MemoryService,
+    private val memoryRenderer: MemoryRenderer,
 ) : AgentToolProvider {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -82,20 +80,7 @@ class MemoryManager(
         if (memories.isEmpty()) {
             return note + "No memories found for the provided keys."
         }
-        val shortIds = memoryService.resolveShortIds(memories.map { it.point.id })
-        val now = ZonedDateTime.now()
-        return buildString {
-            appendLine(note + "Most relevant memories:")
-            memories.forEach { memory ->
-                appendLine()
-                append("[id=")
-                append(shortIds[memory.point.id] ?: memory.point.id.toString().replace("-", ""))
-                append(", created=")
-                append(formatCreatedAt(memory.point.createdAt, now))
-                appendLine("]")
-                appendLine(memory.point.value)
-            }
-        }
+        return note + "Most relevant memories:\n\n" + memoryRenderer.render(memories.map { it.point })
     }
 
     @AgentToolMethod(
@@ -117,22 +102,5 @@ class MemoryManager(
                     "Provide more characters. Candidates: " +
                     candidates.joinToString(", ") { it.toString().replace("-", "") }
         }
-    }
-
-    private fun formatCreatedAt(createdAt: ZonedDateTime, now: ZonedDateTime): String {
-        val elapsed = Duration.between(createdAt, now)
-        val seconds = elapsed.seconds
-        return when {
-            seconds < 60 -> "just now"
-            seconds < 3600 -> "${elapsed.toMinutes()}m ago"
-            seconds < 86400 -> "${elapsed.toHours()}h ago"
-            seconds < 30 * 86400 -> "${elapsed.toDays()}d ago"
-            else -> createdAt.withZoneSameInstant(ZoneOffset.UTC).format(ABSOLUTE_DATE_FORMAT)
-        }
-    }
-
-    companion object {
-        private val ABSOLUTE_DATE_FORMAT: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm 'UTC'")
     }
 }
