@@ -41,7 +41,7 @@ class MemoryService(
         private const val LITERAL_SEARCH_SIZE = 200
 
         /**
-         * Candidates per term when some keys are excluded: the nearest ones may all match the excluded keys.
+         * Candidates per term when there are negative keys: the nearest ones may all match them.
          * The vector index doesn't return more, see `hnsw.ef_search` in MemoryKeyRepository.
          */
         private const val MAX_CANDIDATES = 200
@@ -142,19 +142,19 @@ class MemoryService(
     data class SearchResult(val memories: List<ScoredMemoryPoint>, val literal: Boolean)
 
     /**
-     * @param exclude keys to avoid: the closer a memory's own key is to one of them, the lower the memory is ranked
+     * @param negativeKeys the closer a memory's own key is to one of them, the lower the memory is ranked
      */
-    suspend fun search(terms: List<String>, limit: Int, exclude: List<String> = emptyList()): SearchResult {
+    suspend fun search(terms: List<String>, limit: Int, negativeKeys: List<String> = emptyList()): SearchResult {
         val embeddings = try {
-            getOrCreateEmbeddedKeys(terms + exclude).associate { it.keyText to it.embedding!! }
+            getOrCreateEmbeddedKeys(terms + negativeKeys).associate { it.keyText to it.embedding!! }
         } catch (e: Exception) {
             log.warn("Failed to embed the query, falling back to literal search", e)
-            return SearchResult(searchLiterally(terms, limit, exclude), literal = true)
+            return SearchResult(searchLiterally(terms, limit, negativeKeys), literal = true)
         }
         val memories = retrieveByEmbeddings(
             embeddings = terms.distinct().map(embeddings::getValue),
             limit = limit,
-            excluded = exclude.distinct().map(embeddings::getValue),
+            negativeEmbeddings = negativeKeys.distinct().map(embeddings::getValue),
         )
         return SearchResult(memories, literal = false)
     }
@@ -162,13 +162,17 @@ class MemoryService(
     /**
      * Finds memories that contain the terms as they are written. The ones with more terms come first, then newer ones.
      */
-    private fun searchLiterally(terms: List<String>, limit: Int, exclude: List<String>): List<ScoredMemoryPoint> {
-        val excludedIds = exclude
+    private fun searchLiterally(
+        terms: List<String>,
+        limit: Int,
+        negativeKeys: List<String>,
+    ): List<ScoredMemoryPoint> {
+        val negativeIds = negativeKeys
             .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
             .toSet()
         val matchedTerms = terms.distinct()
             .flatMap { orm.findMemoryPointIdsByTextOrKeyContaining(it, LITERAL_SEARCH_SIZE) }
-            .filter { it !in excludedIds }
+            .filter { it !in negativeIds }
             .groupingBy { it }
             .eachCount()
         return orm.getMemoryPointsByIds(matchedTerms.keys)
@@ -181,16 +185,17 @@ class MemoryService(
      * Retrieves memory points by raw embeddings without persisting any keys.
      * The result is a mix of the best matches by keys and by text, see [MemoryScoring].
      *
-     * @param excluded embeddings of keys to avoid, see [search]
+     * @param negativeEmbeddings embeddings of negative keys, see [search]
      */
     @Transactional(readOnly = true)
     fun retrieveByEmbeddings(
         embeddings: List<FloatArray>,
         limit: Int,
-        excluded: List<FloatArray> = emptyList(),
+        negativeEmbeddings: List<FloatArray> = emptyList(),
     ): List<ScoredMemoryPoint> {
         // To avoid missing high-weight links that are slightly more distant.
-        val expandedLimit = if (excluded.isEmpty()) ceil(limit * maxWeight).toInt() else max(limit, MAX_CANDIDATES)
+        val expandedLimit =
+            if (negativeEmbeddings.isEmpty()) ceil(limit * maxWeight).toInt() else max(limit, MAX_CANDIDATES)
 
         val candidateKeys = embeddings
             .flatMap { orm.findNearestLinkedMemoryKeys(it, expandedLimit) }
@@ -202,9 +207,9 @@ class MemoryService(
         val textMatches = embeddings.map { orm.findNearestMemoryPoints(it, expandedLimit) }
         val allByText = MemoryScoring.scoreByText(rarities, textMatches, getPointWeights(textMatches))
 
-        val excludedSimilarities = getExcludedSimilarities(excluded, allByKeys.keys + allByText.keys)
-        val scoresByKeys = MemoryScoring.demote(allByKeys, excludedSimilarities)
-        val scoresByText = MemoryScoring.demote(allByText, excludedSimilarities)
+        val negativeSimilarities = getNegativeSimilarities(negativeEmbeddings, allByKeys.keys + allByText.keys)
+        val scoresByKeys = MemoryScoring.demote(allByKeys, negativeSimilarities)
+        val scoresByText = MemoryScoring.demote(allByText, negativeSimilarities)
 
         val points = orm.getMemoryPointsByIds(scoresByKeys.keys + scoresByText.keys).associateBy { it.id }
         fun rank(scores: Map<java.util.UUID, Double>) = scores.keys
@@ -217,10 +222,10 @@ class MemoryService(
         }
     }
 
-    private fun getExcludedSimilarities(
-        excluded: List<FloatArray>,
+    private fun getNegativeSimilarities(
+        negativeEmbeddings: List<FloatArray>,
         pointIds: Set<java.util.UUID>,
-    ): Map<java.util.UUID, Double> = excluded
+    ): Map<java.util.UUID, Double> = negativeEmbeddings
         .flatMap { orm.findKeySimilaritiesByMemoryPoints(it, pointIds).entries }
         .groupBy({ it.key }, { it.value })
         .mapValues { it.value.max() }

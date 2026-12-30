@@ -49,7 +49,7 @@ class MemoryServiceTest {
     }
 
     @Test
-    fun `literal search leaves out excluded keys`(): Unit = runBlocking {
+    fun `literal search leaves out negative keys`(): Unit = runBlocking {
         val aboutEva = point(year = 2026)
         val other = point(year = 2025)
         `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("chat") ?: "", anyInt()))
@@ -57,7 +57,7 @@ class MemoryServiceTest {
         `when`(orm.findMemoryPointIdsByTextOrKeyContaining(eq("Eva") ?: "", anyInt())).thenReturn(listOf(aboutEva.id))
         `when`(orm.getMemoryPointsByIds(setOf(other.id))).thenReturn(listOf(other))
 
-        val result = service.search(listOf("chat"), 2, exclude = listOf("Eva"))
+        val result = service.search(listOf("chat"), 2, negativeKeys = listOf("Eva"))
 
         assertEquals(listOf(other), result.memories.map { it.point })
     }

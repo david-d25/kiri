@@ -81,14 +81,14 @@ object MemoryScoring {
     })
 
     /**
-     * Lowers scores of points that match what the query excludes: the closer the match, the stronger. An exact match
-     * leaves nothing of the score.
+     * Lowers scores of points that match negative keys: the closer the match, the stronger. An exact match leaves
+     * nothing of the score.
      *
-     * @param excludedSimilarities similarity of the point to the closest excluded term by memory point id
+     * @param negativeSimilarities similarity of the point to the closest negative key by memory point id
      */
-    fun demote(scores: Map<UUID, Double>, excludedSimilarities: Map<UUID, Double>): Map<UUID, Double> =
+    fun demote(scores: Map<UUID, Double>, negativeSimilarities: Map<UUID, Double>): Map<UUID, Double> =
         scores.mapValues { (pointId, score) ->
-            score * (1 - (excludedSimilarities[pointId] ?: 0.0).coerceIn(0.0, 1.0))
+            score * (1 - (negativeSimilarities[pointId] ?: 0.0).coerceIn(0.0, 1.0))
         }
 
     /**

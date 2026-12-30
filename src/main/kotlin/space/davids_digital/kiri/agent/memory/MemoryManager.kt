@@ -67,15 +67,15 @@ class MemoryManager(
         keyStrings: List<String>,
 
         @AgentToolParameter(
-            description = "Keys to avoid, memories with similar ones come last. " +
-                    "To collect a list, repeat the query and exclude everything you have already found"
+            description = "Memories with similar keys come last. To collect a list, repeat the query and put here " +
+                    "the names and topics you have already found"
         )
-        exclude: List<String> = emptyList(),
+        negativeKeys: List<String> = emptyList(),
     ): String {
         val (memories, literal) = memoryService.search(
             terms = keyStrings.filter { it.isNotBlank() },
             limit = 6,
-            exclude = exclude.filter { it.isNotBlank() },
+            negativeKeys = negativeKeys.filter { it.isNotBlank() },
         )
         val note = if (literal) "Search by meaning is unavailable now, only literal matches are shown. " else ""
         if (memories.isEmpty()) {
